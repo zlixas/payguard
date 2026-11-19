@@ -122,7 +122,12 @@ POST http://10.8.0.1:7001/v1/receipt
   - `paidBytes = latestReceipt / pricePerByte`
   - If `billedBytes > paidBytes + 1 MB`, the peer gets one more interval of grace.
   - If the debt is still above the credit after that interval, the daemon runs `wg set wg0 peer <pub> remove` and the session is marked `cut_off`.
-  - The client is expected to send a receipt about every 0.5 MB, so the credit never runs out in normal use.
+  - **Client payment policy.** The credit must cover the client's receipt interval plus the traffic
+    that flows while a receipt is in transit. Paying *after* use every 0.5 MB fails at full speed once
+    latency passes ~0.4 s, because 0.5 MB + 1.25 MB/s × latency > 1 MB, and an honest client gets cut off.
+    The reference client therefore **stays 0.5 MB paid ahead and re-signs every 0.25 MB**. A simulation
+    in `packages/daemon/test/meter.test.ts` shows this survives up to 1 s of receipt latency at 10 Mbit/s.
+    The user risks at most 0.5 MB (0.0005 tUSD8) of prepaid traffic if the provider vanishes.
 - **Counter resets.** The WG counters restart from 0 when the interface restarts or a peer is re-added. The daemon stores the last raw reading per peer and a running `billedBytes` total. A reading lower than the previous one is treated as a reset; the total is never decreased.
 - **Deposit cap.** When `billedBytes` approaches `deposit / pricePerByte`, the credit shrinks so the owed amount can never exceed the deposit.
 

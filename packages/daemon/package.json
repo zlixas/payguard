@@ -1,0 +1,21 @@
+{
+  "name": "@payguard/daemon",
+  "version": "0.1.0",
+  "private": true,
+  "description": "PayGuard provider daemon: WireGuard peers metered and paid over a ChannelVault payment channel",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "test": "node --test 'test/**/*.test.ts'",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@payguard/protocol": "workspace:*",
+    "viem": "2.57.16",
+    "zod": "4.6.7"
+  }
+}
