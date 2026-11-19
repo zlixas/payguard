@@ -4,6 +4,7 @@
 import { type Address, type Hex, isAddressEqual } from "viem";
 import {
   type ErrorCode,
+  type GoodbyeResponseWire,
   type InfoResponseWire,
   type ReceiptRequest,
   type ReceiptResponseWire,
@@ -306,6 +307,25 @@ export class Service {
         owedAmount: a.owedAmount.toString(),
         creditLeftBytes: a.creditLeftBytes.toString(),
       };
+    });
+  }
+
+  // ---------------------------------------------------------------- POST /v1/goodbye (tunnel only)
+
+  /**
+   * The client is leaving. Stop serving and settle now with the latest receipt, so the user gets the
+   * rest of the deposit back in minutes instead of at expiry. Only the tunnel's own peer can ask.
+   */
+  async goodbye(sourceIp: string): Promise<GoodbyeResponseWire> {
+    const session = this.store.liveSessionByIp(sourceIp);
+    if (!session || session.state !== "active") throw new ServiceError("wrong_channel", "no active session for this tunnel address");
+    return this.lock.run(session.channelId.toString(), async () => {
+      await this.wg.removePeer(bytes32ToWgKey(session.wgKey));
+      this.store.setSessionState(session.channelId, "ended");
+      const held = this.store.getReceipt(session.channelId)?.amount ?? 0n;
+      if (held > 0n) this.closeRequested.add(session.channelId);
+      this.log.info("client said goodbye", { channelId: session.channelId, closing: held > 0n });
+      return { closing: held > 0n };
     });
   }
 

@@ -102,6 +102,12 @@ export const sessionResponse = z.object({
   receiptUrl: z.url(),
 });
 
+// ---------------------------------------------------------------- POST /v1/goodbye (inside the tunnel)
+
+/** The client is leaving: the node stops serving and closes the channel now instead of near expiry. */
+export const goodbyeRequest = z.strictObject({});
+export const goodbyeResponse = z.object({ closing: z.boolean() });
+
 export type ErrorCode = z.infer<typeof errorCode>;
 export type InfoResponse = z.infer<typeof infoResponse>;
 export type ReceiptRequest = z.infer<typeof receiptRequest>;
@@ -111,6 +117,7 @@ export type SessionResponse = z.infer<typeof sessionResponse>;
 
 // What the daemon sends: the same shapes before parsing, with integers as decimal strings.
 export type ErrorResponseWire = z.input<typeof errorResponse>;
+export type GoodbyeResponseWire = z.input<typeof goodbyeResponse>;
 export type InfoResponseWire = z.input<typeof infoResponse>;
 export type ReceiptResponseWire = z.input<typeof receiptResponse>;
 export type SessionResponseWire = z.input<typeof sessionResponse>;

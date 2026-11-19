@@ -54,12 +54,32 @@ All four transactions succeeded and the record is in `contracts/broadcast/SmokeT
 The close emitted `ChannelClosed(1, paidToProvider = 0.5, refundedToUser = 0.5)`.
 Afterwards the vault held 0 tUSD8 and `channels(1)` was empty.
 
+## Public node
+
+One PayGuard node runs on testnet. The client pins it: it refuses a node whose provider address or
+WireGuard key differs from these values (`packages/client/src/nodes.ts`; a test keeps the two in sync).
+
+| | |
+|---|---|
+| API | `https://188-240-81-16.sslip.io` |
+| WireGuard endpoint | `188.240.81.16:51820` |
+| WireGuard public key | `b7uGf7n6BXnDl1A8we6/Q7xPjl7hpnr82owCVTD+aCk=` |
+| Provider (node wallet) | `0x7343B9755cCa156AE47081ef701122cd07acaC7B` |
+| Price | 0.001 tUSD8 per MB (10⁶ bytes, both directions, WireGuard overhead included) |
+
+```bash
+brew install wireguard-tools          # wg and wg-quick (with the bash 4+ that wg-quick needs)
+pnpm install
+pnpm payguard connect --node https://188-240-81-16.sslip.io --budget 0.2
+```
+
 ## Layout
 
 ```
 contracts/           Foundry project (ChannelVault)
 packages/protocol/   shared wire protocol: EIP-712 receipts and sessions, pricing, API schemas
 packages/daemon/     provider daemon (WireGuard + metering + settlement)
+packages/client/     reference client for macOS (`payguard connect`)
 deploy/              one-shot Debian 12 installer and its templates
 ```
 

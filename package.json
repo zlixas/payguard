@@ -12,7 +12,8 @@
     "build:contracts": "cd contracts && forge build",
     "test:contracts": "cd contracts && forge test -vvv",
     "test": "pnpm -r test",
-    "typecheck": "pnpm -r typecheck"
+    "typecheck": "pnpm -r typecheck",
+    "payguard": "node packages/client/src/cli.ts"
   },
   "devDependencies": {
     "@types/node": "24.19.2",

@@ -5,7 +5,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { Chain } from "./chain.ts";
 import { loadConfig } from "./config.ts";
 import { publicServer, receiptServer } from "./http.ts";
-import { decryptKeystore, readPasswordFile } from "./keystore.ts";
+import { decryptKeystore, readPasswordFile } from "@payguard/protocol";
 import { jsonLogger } from "./log.ts";
 import { Service } from "./service.ts";
 import { Store } from "./store.ts";

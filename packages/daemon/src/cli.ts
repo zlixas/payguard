@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { privateKeyToAccount } from "viem/accounts";
 import { loadConfig } from "./config.ts";
-import { decryptKeystore } from "./keystore.ts";
+import { decryptKeystore } from "@payguard/protocol";
 
 const [command, path] = process.argv.slice(2);
 

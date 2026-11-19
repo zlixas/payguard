@@ -1,8 +1,8 @@
 // Two small HTTP servers on node:http, no framework:
 //   public  (127.0.0.1:7000, behind Caddy/TLS): GET /v1/info, POST /v1/session
-//   receipt (10.8.0.1:7001, inside the tunnel): POST /v1/receipt, identified by the tunnel address
+//   receipt (10.8.0.1:7001, inside the tunnel): POST /v1/receipt and /v1/goodbye, identified by the tunnel address
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
-import { type ErrorResponseWire, receiptRequest, sessionRequest } from "@payguard/protocol";
+import { type ErrorResponseWire, goodbyeRequest, receiptRequest, sessionRequest } from "@payguard/protocol";
 import { z } from "zod";
 import { type Logger } from "./log.ts";
 import { type Service, ServiceError } from "./service.ts";
@@ -28,6 +28,10 @@ export function receiptServer(service: Service, limits: HttpLimits, log: Logger)
     const ip = stripV4Mapped(req.socket.remoteAddress ?? "");
     if (!bucket.take(ip)) throw new ServiceError("rate_limited", "slow down");
     if (req.method === "POST" && req.url === "/v1/receipt") return service.receipt(ip, receiptRequest.parse(await readJson(req)));
+    if (req.method === "POST" && req.url === "/v1/goodbye") {
+      goodbyeRequest.parse(await readJson(req));
+      return service.goodbye(ip);
+    }
     return undefined;
   });
 }

@@ -108,6 +108,14 @@ POST http://10.8.0.1:7001/v1/receipt
 - Response: `{ acceptedAmount, billedBytes, owedAmount, creditLeftBytes }`. The client can compare it with its own count.
 - A receipt equal to `deposit` triggers an immediate close (see §5).
 
+```
+POST http://10.8.0.1:7001/v1/goodbye     {}
+```
+
+The client is leaving (Ctrl+C or budget used). The daemon removes the peer, ends the session and, if it
+holds a receipt, closes the channel on its next settlement pass instead of 15 minutes before expiry,
+so the user gets the unused deposit back within minutes. Like receipts, only the tunnel's own peer can send it.
+
 ## 3. Metering and credit
 
 - **Source.** Every **N = 2 s** the daemon reads `wg show wg0 transfer`, which gives rx and tx bytes per peer. **Both directions are billed.**
@@ -162,6 +170,7 @@ POST http://10.8.0.1:7001/v1/receipt
 A close is triggered by any of:
 - **(a)** `now ≥ expiry − 15 min`: remove the peer, then `close(latestReceipt)`;
 - **(b)** a receipt equal to `deposit`: close at once;
+- **(d)** a `goodbye` from the client (see §2): close now with the latest receipt;
 - **(c)** the operator, by hand with `cast send` and the receipt backup file (see [DEPLOY.md](DEPLOY.md#operating)).
 
 With no receipt (amount 0) the daemon does not close, and the user takes the deposit back with `refund()` after expiry.

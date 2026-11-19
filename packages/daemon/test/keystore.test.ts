@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { privateKeyToAccount } from "viem/accounts";
-import { decryptKeystore, readPasswordFile } from "../src/keystore.ts";
+import { decryptKeystore, readPasswordFile } from "@payguard/protocol";
 import { foundryBin } from "./helpers.ts";
 
 const cast = foundryBin("cast");
