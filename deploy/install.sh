@@ -11,8 +11,9 @@ set -euo pipefail
 APP=/opt/payguard/app
 ETC=/etc/payguard
 NODE_VERSION=26.13.0
-# sha256 of node-v26.13.0-linux-x64.tar.xz, from https://nodejs.org/dist/v26.13.0/SHASUMS256.txt
-NODE_SHA256=d28a96af6c38596f6d9d97c0ee531c13d238d757742387d1928de822d959e997
+# sha256 of node-v26.13.0-linux-<arch>.tar.xz, from https://nodejs.org/dist/v26.13.0/SHASUMS256.txt
+NODE_SHA256_X64=d28a96af6c38596f6d9d97c0ee531c13d238d757742387d1928de822d959e997
+NODE_SHA256_ARM64=406fe3fbde1c054adff8b297c16fdb5af6659db327c1ac8acd46b56ef1af9a92
 PNPM_VERSION=10.34.9
 WG_PORT=51820
 
@@ -61,7 +62,11 @@ render() {
 # shellcheck source=/dev/null
 . /etc/os-release
 [[ "${ID:-}" == debian && "${VERSION_ID:-}" == 12 ]] || die "this installer supports Debian 12 only"
-[[ "$(uname -m)" == x86_64 ]] || die "this installer expects an x86_64 server"
+case "$(uname -m)" in
+  x86_64) NODE_ARCH=x64; NODE_SHA256=$NODE_SHA256_X64 ;;
+  aarch64) NODE_ARCH=arm64; NODE_SHA256=$NODE_SHA256_ARM64 ;;
+  *) die "unsupported CPU $(uname -m)" ;;
+esac
 [[ "$NODE_ADDRESS" =~ ^0x[0-9a-fA-F]{40}$ ]] || usage
 [[ "$SWEEP_TO" =~ ^0x[0-9a-fA-F]{40}$ ]] || usage
 [[ "${NODE_ADDRESS,,}" != "${SWEEP_TO,,}" ]] || die "--sweep-to must be the cold wallet, not the node itself"
@@ -84,7 +89,7 @@ say "Debian packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
 apt-get install -y -q --no-install-recommends \
-  wireguard-tools nftables caddy curl ca-certificates xz-utils unattended-upgrades
+  wireguard-tools nftables caddy curl ca-certificates xz-utils unattended-upgrades libatomic1 netbase
 cat > /etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
@@ -93,7 +98,7 @@ EOF
 say "Node.js $NODE_VERSION (checksum pinned in this script)"
 if [[ "$(/usr/local/bin/node --version 2>/dev/null || true)" != "v$NODE_VERSION" ]]; then
   tmp="$(mktemp -d)"
-  curl -fsSL -o "$tmp/node.tar.xz" "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-x64.tar.xz"
+  curl -fsSL -o "$tmp/node.tar.xz" "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-$NODE_ARCH.tar.xz"
   echo "$NODE_SHA256  $tmp/node.tar.xz" | sha256sum -c --quiet - || die "Node.js download does not match the pinned checksum"
   rm -rf /usr/local/lib/nodejs
   mkdir -p /usr/local/lib/nodejs
@@ -177,6 +182,7 @@ mv /etc/nftables.conf.new /etc/nftables.conf
 if [[ $ASSUME_YES -eq 0 ]]; then
   # Dead man's switch: unless confirmed, the rules are dropped again after 3 minutes.
   systemctl stop -q payguard-nft-rollback.timer 2>/dev/null || true
+  systemctl reset-failed -q payguard-nft-rollback.timer payguard-nft-rollback.service 2>/dev/null || true
   systemd-run -q --on-active=180 --unit=payguard-nft-rollback /usr/sbin/nft flush ruleset
   nft -f /etc/nftables.conf
   echo "Firewall applied. Open a NEW ssh session to this server now (keep this one open)."
@@ -202,17 +208,18 @@ systemctl restart payguard-daemon
 systemctl reload-or-restart caddy
 
 say "Waiting for https://$HOST/v1/info (the first certificate can take a minute)"
+info="$(mktemp)"
 for _ in $(seq 1 24); do
-  if curl -fsS --max-time 5 "https://$HOST/v1/info" -o /tmp/payguard-info.json 2>/dev/null; then break; fi
+  if curl -fsS --max-time 5 "https://$HOST/v1/info" -o "$info" 2>/dev/null; then break; fi
   sleep 5
 done
-if [[ -s /tmp/payguard-info.json ]]; then
-  cat /tmp/payguard-info.json
+if [[ -s "$info" ]]; then
+  cat "$info"
   echo
-  rm -f /tmp/payguard-info.json
 else
   echo "not reachable yet; check: journalctl -u payguard-daemon -u caddy -n 50"
 fi
+rm -f "$info"
 
 cat <<EOF
 

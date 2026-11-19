@@ -18,6 +18,9 @@ The firewall:
 
 ## Before the first install
 
+- A Debian 12 **virtual machine** (KVM, VMware, Xen), x86_64 or arm64, with root access.
+  Container-based VPS (LXC, OpenVZ) do not work: WireGuard needs a kernel interface, and systemd
+  cannot give the service its encrypted credential there.
 - A `node` keystore made with `cast wallet new ~/.foundry/keystores node`, funded with a little tQDAY for gas.
 - The cold `provider` address. Swept earnings go there.
 
