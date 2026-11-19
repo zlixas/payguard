@@ -134,21 +134,23 @@ POST http://10.8.0.1:7001/v1/receipt
   ```json
   {
     "chainId": 44005,
-    "vault": "0x5fCd…6cc6",
+    "vault": "0x5fCdAB157513586c3F9eD50d47dE53D5F7096cc6",
     "provider": "<node address>",
+    "token": { "address": "0x456569838f1d43009A91ebA4263147Afd7233483", "symbol": "tUSD8", "decimals": 6 },
     "pricePerMB": "1000",
-    "token": { "symbol": "tUSD8", "decimals": 6 },
     "billing": {
-      "mb": 1000000,
+      "bytesPerMB": "1000000",
       "directions": "rx+tx",
-      "counted": "WireGuard encrypted transfer as reported by `wg show transfer`; includes WireGuard overhead (headers, auth tags, padding, handshakes, keepalives); excludes outer IP/UDP headers",
-      "creditBytes": 1000000,
+      "counted": "<BILLING_DESCRIPTION from @payguard/protocol>",
+      "creditBytes": "1000000",
       "meterIntervalSec": 2
     },
     "minRemainingSec": 1800,
     "closeMarginSec": 900
   }
   ```
+  Unsigned integers are decimal strings, because JSON numbers lose precision above 2^53.
+  The exact schemas are in `packages/protocol/src/api.ts`.
 
 ## 5. Settlement (`close()`)
 

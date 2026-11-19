@@ -1,0 +1,20 @@
+{
+  "name": "@payguard/protocol",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Shared PayGuard wire protocol: EIP-712 receipts and sessions, pricing, WireGuard keys, API schemas",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "gen:abi": "node scripts/gen-abi.ts",
+    "test": "node --test 'test/**/*.test.ts'",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "viem": "2.57.16",
+    "zod": "4.6.7"
+  }
+}

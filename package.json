@@ -3,8 +3,19 @@
   "private": true,
   "description": "Pay-per-MB WireGuard VPN settled over a tUSD8 unidirectional payment channel on QDay Aevum Testnet",
   "license": "MIT",
+  "type": "module",
+  "packageManager": "pnpm@10.34.9",
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "build:contracts": "cd contracts && forge build",
-    "test:contracts": "cd contracts && forge test -vvv"
+    "test:contracts": "cd contracts && forge test -vvv",
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "typescript": "5.9.3"
   }
 }

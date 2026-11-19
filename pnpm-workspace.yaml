@@ -1,2 +1,6 @@
 packages:
   - "packages/*"
+
+# Supply-chain guard: never install a package version published less than 14 days ago
+# (most malicious npm releases are caught and pulled within days).
+minimumReleaseAge: 20160
