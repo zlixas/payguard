@@ -1,0 +1,22 @@
+[profile.default]
+src = "src"
+out = "out"
+libs = ["lib"]
+solc_version = "0.8.28"
+# Aevum runs Shanghai: no Cancun opcodes (MCOPY, TSTORE/TLOAD). Cancun bytecode deploys, then reverts.
+evm_version = "shanghai"
+optimizer = true
+optimizer_runs = 200
+remappings = [
+  "@openzeppelin/contracts/=lib/openzeppelin-contracts/contracts/",
+  "forge-std/=lib/forge-std/src/",
+]
+
+[rpc_endpoints]
+aevum = "${AEVUM_RPC_URL}"
+
+[invariant]
+runs = 128
+depth = 100
+# Handler actions use try/catch; a revert that escapes is a bad input (e.g. no channels yet), not a bug.
+fail_on_revert = false

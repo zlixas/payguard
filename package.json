@@ -1,0 +1,10 @@
+{
+  "name": "payguard",
+  "private": true,
+  "description": "Pay-per-MB WireGuard VPN settled over a tUSD8 unidirectional payment channel on QDay Aevum Testnet",
+  "license": "MIT",
+  "scripts": {
+    "build:contracts": "cd contracts && forge build",
+    "test:contracts": "cd contracts && forge test -vvv"
+  }
+}
