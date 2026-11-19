@@ -1,0 +1,254 @@
+# Provider daemon design
+
+The provider daemon runs on the VPN server. It does five jobs:
+- admits WireGuard peers for open channels,
+- meters their traffic,
+- collects signed receipts,
+- cuts off peers that stop paying,
+- settles each channel on chain with `close()` before it expires.
+
+It is written in TypeScript with viem.
+
+The contract-level rules it must follow are in [DESIGN.md § Provider daemon rules](DESIGN.md#provider-daemon-rules).
+
+## Deployment target
+
+| | |
+|---|---|
+| Server | VDS `188.240.81.16`, Debian 12, kernel 6.1 (VMware guest, so the WireGuard kernel module is available), 4 CPU / 5.8 GB RAM |
+| Public name | `188-240-81-16.sslip.io`. sslip.io resolves the name to the embedded IP, so no domain purchase is needed. |
+| TLS | Let's Encrypt via Caddy, using the **TLS-ALPN-01** challenge on 443. Port 80 stays closed. |
+| Open ports | `22/tcp` (SSH, key only), `443/tcp` (handshake API), `51820/udp` (WireGuard) |
+| Process | systemd unit `payguard-daemon`. It runs as the unprivileged user `payguard` with only `CAP_NET_ADMIN`, which `wg set` and `tc` need. |
+
+Static setup is done once at install time:
+- `wg-quick@wg0` with server address `10.8.0.1/16`, `ListenPort 51820`, MTU 1420,
+- NAT,
+- nftables rules,
+- `tc` root qdisc.
+
+At runtime the daemon only adds and removes peers and their rate-limit classes.
+
+## Architecture
+
+```
+ Client (user's device)                    VDS
+ ┌──────────────────────┐   HTTPS :443   ┌─ Caddy ─▶ daemon (127.0.0.1:7000) ───────────────┐
+ │ session key (signer) │ ── handshake ─▶│ handshake.ts ─┐                                   │
+ │ WG private key       │                │ receipts.ts  ─┼──▶ store.ts (SQLite, WAL)         │
+ │                      │ ═ WG UDP ═════▶│ meter.ts     ─┤          ▲                        │
+ │                      │ ─ receipts ───▶│ wg.ts (wg set / wg show) │                        │
+ │                      │  (in tunnel)   │ chain.ts (viem) ── event polling, close(), sweep ──┼─▶ Aevum RPC
+ └──────────────────────┘                └──────────────────────────────────────────────────┘
+```
+
+| Module (`packages/daemon/src/`) | Responsibility |
+|---|---|
+| `config.ts` | Price, metering interval, credit, rate limits and addresses. Validated with zod; the daemon refuses to start on a bad value. |
+| `chain.ts` | viem public and wallet clients over HTTPS. Aevum has no websockets, so it **polls** for `ChannelOpened` / `ChannelClosed` / `ChannelRefunded` logs in chunks of under 1000 blocks. It also sends `close()` and sweep transfers as legacy (type 0) transactions. |
+| `handshake.ts` | Public HTTPS API: `GET /v1/info` and `POST /v1/session`. |
+| `receipts.ts` | `POST /v1/receipt`. It listens on `10.8.0.1:7001` only, so it is reachable only from inside the tunnel. |
+| `meter.ts` | Reads `wg show wg0 transfer` every N seconds and enforces the credit limit. |
+| `wg.ts` | Thin wrapper around `wg` and `tc`, called with `execFile` (no shell) and fixed arguments. |
+| `scheduler.ts` | Closes channels before expiry, retries stuck transactions, sweeps earnings, and warns on low gas. |
+| `store.ts` | SQLite persistence. |
+
+`packages/protocol` holds the EIP-712 types and domains, the pricing math and the API schemas. The client will import the same package. Its tests must reproduce the receipt digest from the Solidity test `test_HashReceipt_MatchesManualEIP712`.
+
+At startup the daemon computes one receipt digest locally and compares it with `vault.hashReceipt()` on chain. If they differ, it exits.
+
+## 1. Session handshake
+
+```
+POST https://188-240-81-16.sslip.io/v1/session
+{ channelId, wgPublicKey, issuedAt, signature, latestReceipt? }
+```
+
+`signature` is an EIP-712 signature by the channel's **session key**:
+- type `Session(uint256 channelId,bytes32 wgPublicKey,uint64 issuedAt)`,
+- domain `{ name: "PayGuard Session", version: "1", chainId: 44005, verifyingContract: vault }`.
+
+The domain name differs from the receipt domain, so a session signature can never be replayed as a receipt, and a receipt can never be replayed as a session signature.
+
+The daemon runs these checks in order. The cheap checks come first, so junk requests never reach the RPC.
+
+1. `wgPublicKey` is 32 bytes of valid base64.
+2. `issuedAt` is within ±60 s of the server clock. This limits replay.
+3. The signature recovers to an address, and the channel is known from the `ChannelOpened` cache.
+4. The recovered address equals the channel's `signer`.
+5. Re-read on chain with `vault.channels(id)`: the channel is open, `provider == node address`, and `signer` matches.
+6. `expiry − now ≥ 15 min (close margin) + 15 min (minimum session)`. Otherwise the request is rejected, because there would be no time to serve and settle.
+7. Binding (DESIGN.md, "one WireGuard peer per channel"):
+   - a channel with no key yet binds this key;
+   - the same key reconnects;
+   - a different key is rejected;
+   - a WireGuard key already bound to another channel is also rejected.
+8. If the channel was cut off for non-payment, `latestReceipt` must clear the debt before the peer is re-added.
+
+On success the daemon allocates a `/32` from `10.8.0.0/16`. It runs `wg set wg0 peer <pub> allowed-ips 10.8.x.y/32` and adds the peer's `tc` class. It returns:
+- the server's WG public key and the endpoint `188.240.81.16:51820`,
+- the client's tunnel IP,
+- the **price locked for this session**,
+- the credit,
+- the receipt endpoint `http://10.8.0.1:7001/v1/receipt`.
+
+## 2. Receipts (tunnel only)
+
+```
+POST http://10.8.0.1:7001/v1/receipt
+{ channelId, cumulativeAmount, signature }
+```
+
+- The source IP identifies the peer, and the peer identifies the bound channel. A receipt for any other channel is rejected.
+- Validation:
+  - the signature recovers to `ch.signer` (EIP-712 digest equal to `hashReceipt`);
+  - `cumulativeAmount ≥` the stored amount (equal is an idempotent resend, acknowledged without a write);
+  - `cumulativeAmount ≤ deposit`.
+- **Write before acknowledging.** The receipt is committed to SQLite and fsync'd, then mirrored to the backup file. Only after that does the daemon reply and extend the credit.
+- Response: `{ acceptedAmount, billedBytes, owedAmount, creditLeftBytes }`. The client can compare it with its own count.
+- A receipt equal to `deposit` triggers an immediate close (see §5).
+
+## 3. Metering and credit
+
+- **Source.** Every **N = 2 s** the daemon reads `wg show wg0 transfer`, which gives rx and tx bytes per peer. **Both directions are billed.**
+- **What is counted.** The counter is WireGuard's view of **encrypted** traffic, so WireGuard's own overhead is billed too:
+  - the 16-byte data header and 16-byte auth tag per packet,
+  - padding of each packet to a multiple of 16 bytes,
+  - handshake and keepalive messages.
+
+  For full-size packets this is about 2–3 % on top of the inner traffic; for small packets (DNS, ACKs, VoIP) it is much more. The outer IP/UDP headers are not counted. The Docker demo (§9) measures the real overhead against a known download and records the number here.
+- **Unit.** 1 MB = **1 000 000 bytes** (not MiB).
+- **Credit.** The provider extends **1 MB of credit**: a user may consume up to 1 MB beyond what their latest receipt covers.
+  - `paidBytes = latestReceipt / pricePerByte`
+  - If `billedBytes > paidBytes + 1 MB`, the peer gets one more interval of grace.
+  - If the debt is still above the credit after that interval, the daemon runs `wg set wg0 peer <pub> remove` and the session is marked `cut_off`.
+  - The client is expected to send a receipt about every 0.5 MB, so the credit never runs out in normal use.
+- **Counter resets.** The WG counters restart from 0 when the interface restarts or a peer is re-added. The daemon stores the last raw reading per peer and a running `billedBytes` total. A reading lower than the previous one is treated as a reset; the total is never decreased.
+- **Deposit cap.** When `billedBytes` approaches `deposit / pricePerByte`, the credit shrinks so the owed amount can never exceed the deposit.
+
+## 4. Price
+
+- `pricePerMB` is set in config in tUSD8 base units (6 decimals). The default is `1000` = **0.001 tUSD8 / MB**, so 1 tUSD8 buys 1000 MB.
+- The price is locked into the session at handshake time. Changing the config affects new sessions only.
+- `GET /v1/info` publishes:
+  ```json
+  {
+    "chainId": 44005,
+    "vault": "0x5fCd…6cc6",
+    "provider": "<node address>",
+    "pricePerMB": "1000",
+    "token": { "symbol": "tUSD8", "decimals": 6 },
+    "billing": {
+      "mb": 1000000,
+      "directions": "rx+tx",
+      "counted": "WireGuard encrypted transfer as reported by `wg show transfer`; includes WireGuard overhead (headers, auth tags, padding, handshakes, keepalives); excludes outer IP/UDP headers",
+      "creditBytes": 1000000,
+      "meterIntervalSec": 2
+    },
+    "minRemainingSec": 1800,
+    "closeMarginSec": 900
+  }
+  ```
+
+## 5. Settlement (`close()`)
+
+A close is triggered by any of:
+- **(a)** `now ≥ expiry − 15 min`: remove the peer, then `close(latestReceipt)`;
+- **(b)** a receipt equal to `deposit`: close at once;
+- **(c)** the operator, through a CLI command.
+
+With no receipt (amount 0) the daemon does not close, and the user takes the deposit back with `refund()` after expiry.
+
+How a close is sent:
+- The transaction is legacy (type 0) and its hash is written to `closes` before it is broadcast.
+- The receipt is polled until the transaction is mined. A dropped transaction is re-sent with the same nonce and a higher gas price.
+- If the channel is still open at `expiry − 5 min`, the daemon raises an alarm in the log (and through a webhook if one is configured).
+- `ChannelClosed` / `ChannelRefunded` events close the local record. A `ChannelExpired` revert is logged as a loss.
+
+Gas cost at the observed 1 gwei: `close()` uses ~84k gas ≈ 0.00008 tQDAY. 0.05 tQDAY of gas covers several hundred closes.
+
+## 6. Keys and earnings
+
+### Two wallets
+
+- **`node`** (hot) is generated for the daemon. It is the `provider` of every channel the daemon serves.
+  - Its keystore lives at `/etc/payguard/node.keystore.json`, mode 0400, owner `payguard`.
+  - Its password is passed with systemd `LoadCredentialEncrypted=` (`systemd-creds encrypt`), so it is never stored in plain text on disk or in the environment.
+  - The daemon decrypts the Web3 v3 keystore (scrypt + AES-128-CTR, keccak MAC) with `node:crypto`. The decrypter is tested against a keystore made by `cast wallet new`.
+- **`provider`** (cold) stays on the operator's machine and never touches the server.
+
+### Earnings sweep
+
+`close()` pays the `node` wallet, so earnings pile up on the server. The daemon therefore sweeps them:
+- after each successful close, if the node's tUSD8 balance is above `sweepThreshold` (default 1 tUSD8), it transfers the **whole** tUSD8 balance to `sweepTo`;
+- `sweepTo` is the cold `provider` address. It is set in config and logged at startup;
+- tQDAY is not swept, because the node needs it for gas. The operator tops it up manually from `provider` when the low-gas warning fires (threshold: 0.01 tQDAY).
+
+What this protects:
+- If the server is compromised, the attacker can take at most the node's tQDAY plus the earnings below the sweep threshold.
+- The attacker **cannot** take user deposits:
+  - `close()` needs a receipt signed by the user's session key, and `cumulativeAmount` can never exceed what the user signed;
+  - the attacker can only settle receipts that already exist, early. That pays the provider no more than it is already owed.
+- An attacker with root could change `sweepTo`. That is why the threshold is low, and why the startup log line is worth watching.
+
+A future contract version could separate the `closer` and `payee` roles, so the hot key could settle but earnings would go straight to the cold wallet. ChannelVault v1 pays `msg.sender == provider`, so the sweep is the v1 answer.
+
+## 7. Abuse controls
+
+The rules live in nftables and `tc` and are installed once. The daemon only adds and removes per-peer `tc` classes.
+
+- **Blocked egress from `wg0`:**
+  - TCP **25, 465 and 587** (SMTP spam);
+  - private and link-local ranges: `10.0.0.0/8` (except `10.8.0.1:7001`), `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, and `169.254.0.0/16`, which includes the hypervisor metadata service;
+  - the server's own services, other than the receipt endpoint;
+  - **peer-to-peer** traffic: `wg0 → wg0` forwarding is dropped.
+- **Rate limits:**
+  - **10 Mbit/s per peer** in each direction (HTB class per tunnel IP);
+  - a connection-count limit per peer (`ct count`);
+  - a global cap on the number of concurrent peers (config).
+- **API protection:**
+  - per-IP request limits on the handshake API (Caddy plus an in-daemon token bucket);
+  - a request body size limit;
+  - signature recovery before any RPC call, and cached channel reads.
+- **Logging:** only channel ids, byte counts, receipts and transaction hashes. Destinations users visit are never logged.
+
+## 8. Persistence
+
+SQLite in WAL mode with `synchronous=FULL` at `/var/lib/payguard/daemon.db`.
+
+| Table | Contents |
+|---|---|
+| `channels` | id, user, signer, deposit, expiry, status (from events) |
+| `sessions` | channel ↔ WG public key ↔ tunnel IP, locked price, state (`active` / `cut_off` / `ended`) |
+| `receipts` | latest `cumulativeAmount` and signature per channel |
+| `meter` | last raw rx/tx per peer, cumulative `billedBytes` |
+| `closes` | tx hash, nonce, gas price, status |
+| `cursor` | last fully processed block |
+
+Every accepted receipt is also written as `/var/lib/payguard/receipts/<channelId>.json` (write to a temp file, fsync, rename). This copy is enough to call `close()` by hand with `cast` if the database is lost.
+
+On startup the daemon:
+1. replays logs from `cursor`;
+2. reconciles `wg show wg0` with `sessions`: unknown peers are removed, and active sessions missing from `wg0` are re-added;
+3. checks pending `closes` against the chain;
+4. closes at once any channel already inside the 15-minute window.
+
+## 9. Docker demo mode (submission backup)
+
+`docker compose up` runs the whole flow on one machine with no testnet funds:
+
+| Service | What it does |
+|---|---|
+| `chain` | `anvil --fork-url https://rpc-test.qday.info --hardfork shanghai --chain-id 440050`. Uses real tUSD8 code. |
+| `setup` | Deploys ChannelVault with `forge script` and funds a demo user with tUSD8 (`anvil_setStorageAt` / deal). Writes the addresses to a shared volume. |
+| `provider` | The daemon with `NET_ADMIN` and `/dev/net/tun`. If the host kernel has no WireGuard module, it uses `wireguard-go`. |
+| `client` | Reference client: generates the session key, opens the channel with a permit, handshakes, brings up WireGuard, downloads a fixed-size file through the tunnel, and sends receipts. |
+| `web` | A static file server, reachable only through the tunnel. |
+
+The demo script then:
+- calls `evm_increaseTime` so the daemon's 15-minute close fires;
+- prints the final balances: user refund, node payment, vault 0;
+- prints the measured WireGuard overhead (billed bytes vs. file size);
+- runs two negative checks, which must both fail: a forged receipt, and a second WireGuard key on the same channel.
+
+If the fork RPC is unreachable, `DEMO_OFFLINE=1` swaps in `MockTUSD8` on a plain anvil.

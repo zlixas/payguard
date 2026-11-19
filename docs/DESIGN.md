@@ -6,7 +6,8 @@
 |---|---|---|
 | User | main wallet | Signs the permit and calls `open()`. Receives refunds. |
 | Signer | per-channel session key, held by the VPN client | Signs cumulative receipts off-chain. Never holds funds. |
-| Provider | provider wallet, held by the daemon | Serves traffic. Calls `close()` with the latest receipt. |
+| Provider (node) | `node` hot wallet, held by the daemon on the VPN server | Is the channel's `provider`. Serves traffic and calls `close()` with the latest receipt. Holds gas plus earnings below the sweep threshold. |
+| Provider (cold) | `provider` keystore, on the operator's machine only | Receives swept earnings. Tops up the node's gas. Never stored on the server. |
 
 ### Session key (signer) rules
 
@@ -46,6 +47,8 @@ So the rules themselves were reviewed by a person:
 | Tokens sent directly to the vault stay locked; there is no admin sweep | The vault tracks `deposit` per channel and ignores `balanceOf`. A sweep function would add an admin key that could become a way to drain the vault. |
 
 ## Provider daemon rules
+
+The full daemon design (handshake, metering, persistence, firewall) is in [DAEMON.md](DAEMON.md).
 
 - **Stop serving and close 15 minutes before `expiry`.** After `expiry`, `close()` reverts with
   `ChannelExpired` and the provider loses everything it is owed. The margin covers RPC outages,
