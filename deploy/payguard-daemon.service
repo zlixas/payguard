@@ -1,0 +1,45 @@
+[Unit]
+Description=PayGuard provider daemon
+Documentation=file:///opt/payguard/app/docs/DAEMON.md
+After=network-online.target wg-quick@wg0.service
+Wants=network-online.target
+# Restarting wg0 restarts the daemon, which re-adds the peers wg0 lost.
+Requires=wg-quick@wg0.service
+
+[Service]
+Type=simple
+User=payguard
+Group=payguard
+ExecStart=/usr/local/bin/node /opt/payguard/app/packages/daemon/src/main.ts /etc/payguard/daemon.json
+# Decrypted by systemd at start into $CREDENTIALS_DIRECTORY, readable only by this service.
+LoadCredentialEncrypted=node-keystore-password:/etc/payguard/node-keystore-password.cred
+StateDirectory=payguard
+StateDirectoryMode=0700
+Restart=always
+RestartSec=5
+
+# `wg set` needs CAP_NET_ADMIN; nothing else is granted.
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

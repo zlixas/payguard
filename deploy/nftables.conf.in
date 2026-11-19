@@ -1,0 +1,78 @@
+#!/usr/sbin/nft -f
+# PayGuard VPN node firewall. Rendered by deploy/install.sh; edit the template, not this file.
+flush ruleset
+
+define WAN = "@WAN_IF@"
+define WG = "wg0"
+define WG_SERVER = 10.8.0.1
+
+table inet filter {
+	# Per-peer policing at 10 Mbit/s (1250 kbytes/s) in each direction, keyed by tunnel address.
+	set wg_up {
+		type ipv4_addr
+		size 65535
+		flags dynamic,timeout
+		timeout 1m
+	}
+	set wg_down {
+		type ipv4_addr
+		size 65535
+		flags dynamic,timeout
+		timeout 1m
+	}
+	# Concurrent connections per peer.
+	set wg_conn {
+		type ipv4_addr
+		size 65535
+		flags dynamic
+	}
+
+	chain input {
+		type filter hook input priority filter; policy drop;
+		ct state established,related accept
+		ct state invalid drop
+		iif "lo" accept
+
+		# From inside the tunnel, peers may reach only the receipt endpoint.
+		iifname $WG ip daddr $WG_SERVER tcp dport 7001 accept
+		iifname $WG ip daddr $WG_SERVER icmp type echo-request limit rate 5/second accept
+		iifname $WG drop
+
+		ip protocol icmp icmp type { echo-request, destination-unreachable, time-exceeded, parameter-problem } limit rate 20/second accept
+		meta l4proto ipv6-icmp accept
+		tcp dport 22 accept
+		tcp dport 443 accept
+		udp dport @WG_PORT@ accept
+	}
+
+	chain forward {
+		type filter hook forward priority filter; policy drop;
+		ct state invalid drop
+
+		iifname $WG update @wg_up { ip saddr limit rate over 1250 kbytes/second burst 256 kbytes } drop
+		oifname $WG update @wg_down { ip daddr limit rate over 1250 kbytes/second burst 256 kbytes } drop
+
+		# Avoid PMTU black holes through the 1420-byte tunnel.
+		tcp flags syn / syn,rst tcp option maxseg size set rt mtu
+
+		ct state established,related accept
+
+		# New connections from peers. Everything not accepted here is dropped by the policy.
+		iifname $WG oifname $WG drop
+		iifname $WG ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } drop
+		iifname $WG tcp dport { 25, 465, 587 } drop
+		iifname $WG ct state new add @wg_conn { ip saddr ct count over 512 } drop
+		iifname $WG oifname $WAN meta nfproto ipv4 accept
+	}
+
+	chain output {
+		type filter hook output priority filter; policy accept;
+	}
+}
+
+table ip nat {
+	chain postrouting {
+		type nat hook postrouting priority srcnat; policy accept;
+		ip saddr 10.8.0.0/16 oifname $WAN masquerade
+	}
+}

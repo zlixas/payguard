@@ -1,0 +1,18 @@
+# PayGuard handshake API. Rendered by deploy/install.sh.
+{
+	# Port 80 stays closed: no HTTP->HTTPS redirect, and certificates use the TLS-ALPN-01 challenge on 443.
+	auto_https disable_redirects
+}
+
+@HOST@ {
+	tls {
+		issuer acme {
+			disable_http_challenge
+		}
+	}
+	request_body {
+		max_size 16KB
+	}
+	header -Server
+	reverse_proxy 127.0.0.1:7000
+}

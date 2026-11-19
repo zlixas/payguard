@@ -21,7 +21,7 @@ The contract-level rules it must follow are in [DESIGN.md § Provider daemon rul
 | Open ports | `22/tcp` (SSH, key only), `443/tcp` (handshake API), `51820/udp` (WireGuard) |
 | Process | systemd unit `payguard-daemon`. It runs as the unprivileged user `payguard` with only `CAP_NET_ADMIN`, which `wg set` needs. |
 
-Static setup is done once at install time:
+Static setup is done once by [`deploy/install.sh`](../deploy/install.sh) ([DEPLOY.md](DEPLOY.md)):
 - `wg-quick@wg0` with server address `10.8.0.1/16`, `ListenPort 51820`, MTU 1420,
 - NAT,
 - nftables rules,
@@ -162,7 +162,7 @@ POST http://10.8.0.1:7001/v1/receipt
 A close is triggered by any of:
 - **(a)** `now ≥ expiry − 15 min`: remove the peer, then `close(latestReceipt)`;
 - **(b)** a receipt equal to `deposit`: close at once;
-- **(c)** the operator, through a CLI command.
+- **(c)** the operator, by hand with `cast send` and the receipt backup file (see [DEPLOY.md](DEPLOY.md#operating)).
 
 With no receipt (amount 0) the daemon does not close, and the user takes the deposit back with `refund()` after expiry.
 

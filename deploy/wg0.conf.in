@@ -1,0 +1,7 @@
+# PayGuard WireGuard interface. Peers are added and removed at runtime by payguard-daemon.
+# The private key stays in its own file, outside this config.
+[Interface]
+Address = 10.8.0.1/16
+ListenPort = @WG_PORT@
+MTU = 1420
+PostUp = wg set %i private-key /etc/wireguard/wg0.key

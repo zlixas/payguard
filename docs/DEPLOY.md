@@ -1,0 +1,76 @@
+# Deploying a PayGuard node
+
+The installer, [`deploy/install.sh`](../deploy/install.sh), sets up a Debian 12 server as a PayGuard VPN node in one run. It is safe to re-run; to upgrade, repeat steps 1 and 3.
+
+What the installer does:
+- installs the packages (`wireguard-tools`, `nftables`, `caddy`, unattended upgrades);
+- installs Node.js, with its checksum pinned in the script;
+- enables IPv4 forwarding and turns off LLMNR and mDNS;
+- creates the `wg0` interface;
+- installs the firewall (template: [`deploy/nftables.conf.in`](../deploy/nftables.conf.in));
+- sets up Caddy with Let's Encrypt over TLS-ALPN-01, on `<ip-with-dashes>.sslip.io`;
+- installs the `payguard-daemon` systemd service, which runs unprivileged with only `CAP_NET_ADMIN`.
+
+The firewall:
+- leaves only 22/tcp, 443/tcp and 51820/udp open;
+- polices each peer to 10 Mbit/s;
+- blocks SMTP and private and metadata ranges, and blocks traffic between peers.
+
+## Before the first install
+
+- A `node` keystore made with `cast wallet new ~/.foundry/keystores node`, funded with a little tQDAY for gas.
+- The cold `provider` address. Swept earnings go there.
+
+## Steps (run from the repository on your machine)
+
+```bash
+cd ~/payguard
+SERVER=root@188.240.81.16
+
+# 1. The app: committed files only (git archive never includes .env or keys).
+git archive --format=tar HEAD | ssh $SERVER '
+  rm -rf /opt/payguard/app.new && mkdir -p /opt/payguard/app.new &&
+  tar -x -C /opt/payguard/app.new &&
+  rm -rf /opt/payguard/app && mv /opt/payguard/app.new /opt/payguard/app'
+
+# 2. The node keystore. The file is encrypted; the installer asks for its password once.
+ssh $SERVER 'install -d -m 0750 /etc/payguard'
+scp ~/.foundry/keystores/node $SERVER:/etc/payguard/node.keystore.json
+
+# 3. Install. -t gives the password prompt and the firewall confirmation a terminal.
+ssh -t $SERVER 'bash /opt/payguard/app/deploy/install.sh \
+  --node-address 0x7343B9755cCa156AE47081ef701122cd07acaC7B \
+  --sweep-to 0x1CDf3FEF634C1c1607d8B7Fd7C373DA8Ef1EC236'
+```
+
+After the firewall is applied, the installer waits for you to open a **second** SSH session. It removes the firewall again after 3 minutes unless you type `yes`. Keep the first session open until then.
+
+## Where things live on the server
+
+| Path | What |
+|---|---|
+| `/opt/payguard/app` | the app (read-only to the service) |
+| `/etc/payguard/daemon.json` | config; kept across re-runs |
+| `/etc/payguard/node.keystore.json` | node keystore, mode 0400, owner `payguard` |
+| `/etc/payguard/node-keystore-password.cred` | keystore password, encrypted with `systemd-creds` |
+| `/var/lib/payguard/daemon.db` | SQLite: channels, sessions, receipts, meters, closes |
+| `/var/lib/payguard/receipts/<id>.json` | backup copy of each channel's latest receipt |
+| `/etc/wireguard/wg0.key` | WireGuard server private key |
+
+## Operating
+
+```bash
+journalctl -u payguard-daemon -f          # JSON log lines
+systemctl restart payguard-daemon          # peers stay in wg0; the daemon picks them up again
+wg show wg0                                # peers and transfer counters
+curl -s https://188-240-81-16.sslip.io/v1/info
+```
+
+To close a channel by hand (for example, if the daemon is down close to an expiry), use the backup receipt:
+
+```bash
+R=/var/lib/payguard/receipts/<channelId>.json   # copy it to your machine first
+cast send 0x5fCdAB157513586c3F9eD50d47dE53D5F7096cc6 "close(uint256,uint256,bytes)" \
+  "$(jq -r .channelId $R)" "$(jq -r .cumulativeAmount $R)" "$(jq -r .signature $R)" \
+  --account node --legacy --rpc-url https://rpc-test.qday.info
+```

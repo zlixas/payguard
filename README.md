@@ -57,21 +57,28 @@ Afterwards the vault held 0 tUSD8 and `channels(1)` was empty.
 ## Layout
 
 ```
-contracts/   Foundry project (ChannelVault)
-packages/    TypeScript (viem) client/provider (coming soon)
+contracts/           Foundry project (ChannelVault)
+packages/protocol/   shared wire protocol: EIP-712 receipts and sessions, pricing, API schemas
+packages/daemon/     provider daemon (WireGuard + metering + settlement)
+deploy/              one-shot Debian 12 installer and its templates
 ```
 
 ## Development
 
 ```bash
-cp .env.example .env        # testnet throwaway keys only
+cp .env.example .env        # addresses only; keys live in Foundry keystores
 cd contracts
 forge build
 forge test                  # unit + fuzz + invariant (fork tests skip without an RPC)
 AEVUM_RPC_URL=https://rpc-test.qday.info forge test --match-path 'test/fork/*'   # against real tUSD8, nothing broadcast
+
+cd ..
+pnpm install                # pnpm 10.34.9; versions published < 14 days ago are refused
+pnpm typecheck
+pnpm test                   # protocol + daemon; the daemon's end-to-end test runs on anvil (needs forge build)
 ```
 
 Design decisions and the rules behind them are in [docs/DESIGN.md](docs/DESIGN.md).
-The provider daemon design is in [docs/DAEMON.md](docs/DAEMON.md).
+The provider daemon design is in [docs/DAEMON.md](docs/DAEMON.md); deployment is in [docs/DEPLOY.md](docs/DEPLOY.md).
 
 Aevum runs the **Shanghai** EVM, so `evm_version = "shanghai"` in `foundry.toml` is required.
