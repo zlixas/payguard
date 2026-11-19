@@ -1,0 +1,38 @@
+{
+  "chainId": 44005,
+  "rpcUrl": "https://rpc-test.qday.info",
+  "vault": "0x5fCdAB157513586c3F9eD50d47dE53D5F7096cc6",
+  "token": "0x456569838f1d43009A91ebA4263147Afd7233483",
+  "deployBlock": "3568366",
+  "confirmations": 2,
+  "logChunkBlocks": 900,
+  "pollIntervalSec": 5,
+
+  "keystorePath": "/etc/payguard/node.keystore.json",
+
+  "sweepTo": "0x1CDf3FEF634C1c1607d8B7Fd7C373DA8Ef1EC236",
+  "sweepThreshold": "1000000",
+  "lowGasWarnWei": "10000000000000000",
+
+  "pricePerMB": "1000",
+  "creditBytes": "1000000",
+  "meterIntervalSec": 2,
+
+  "closeMarginSec": 900,
+  "minSessionSec": 900,
+  "clockToleranceSec": 60,
+  "alarmBeforeExpirySec": 300,
+  "replaceAfterSec": 60,
+
+  "maxPeers": 200,
+  "wgInterface": "wg0",
+  "wgEndpoint": "188.240.81.16:51820",
+
+  "publicListen": { "host": "127.0.0.1", "port": 7000 },
+  "receiptListen": { "host": "10.8.0.1", "port": 7001 },
+  "receiptUrl": "http://10.8.0.1:7001/v1/receipt",
+  "sessionRatePerMin": 30,
+  "receiptRatePerSec": 20,
+
+  "dataDir": "/var/lib/payguard"
+}

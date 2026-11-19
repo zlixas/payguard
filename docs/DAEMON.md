@@ -19,38 +19,38 @@ The contract-level rules it must follow are in [DESIGN.md § Provider daemon rul
 | Public name | `188-240-81-16.sslip.io`. sslip.io resolves the name to the embedded IP, so no domain purchase is needed. |
 | TLS | Let's Encrypt via Caddy, using the **TLS-ALPN-01** challenge on 443. Port 80 stays closed. |
 | Open ports | `22/tcp` (SSH, key only), `443/tcp` (handshake API), `51820/udp` (WireGuard) |
-| Process | systemd unit `payguard-daemon`. It runs as the unprivileged user `payguard` with only `CAP_NET_ADMIN`, which `wg set` and `tc` need. |
+| Process | systemd unit `payguard-daemon`. It runs as the unprivileged user `payguard` with only `CAP_NET_ADMIN`, which `wg set` needs. |
 
 Static setup is done once at install time:
 - `wg-quick@wg0` with server address `10.8.0.1/16`, `ListenPort 51820`, MTU 1420,
 - NAT,
 - nftables rules,
-- `tc` root qdisc.
+- per-peer rate limits as nftables rules keyed by tunnel address.
 
-At runtime the daemon only adds and removes peers and their rate-limit classes.
+At runtime the daemon only adds and removes WireGuard peers.
 
 ## Architecture
 
 ```
  Client (user's device)                    VDS
- ┌──────────────────────┐   HTTPS :443   ┌─ Caddy ─▶ daemon (127.0.0.1:7000) ───────────────┐
- │ session key (signer) │ ── handshake ─▶│ handshake.ts ─┐                                   │
- │ WG private key       │                │ receipts.ts  ─┼──▶ store.ts (SQLite, WAL)         │
- │                      │ ═ WG UDP ═════▶│ meter.ts     ─┤          ▲                        │
- │                      │ ─ receipts ───▶│ wg.ts (wg set / wg show) │                        │
- │                      │  (in tunnel)   │ chain.ts (viem) ── event polling, close(), sweep ──┼─▶ Aevum RPC
- └──────────────────────┘                └──────────────────────────────────────────────────┘
+ ┌──────────────────────┐   HTTPS :443   ┌─ Caddy ─▶ http.ts public (127.0.0.1:7000) ──────────┐
+ │ session key (signer) │ ── session ───▶│                   │                                  │
+ │ WG private key       │                │                   ▼                                  │
+ │                      │ ═ WG UDP ═════▶│ wg0 ◀── wg.ts ── service.ts ──▶ store.ts (SQLite)   │
+ │                      │ ─ receipts ───▶│ http.ts receipts  ▲   │                              │
+ │                      │  (in tunnel)   │ (10.8.0.1:7001) ──┘   └── chain.ts (viem) ───────────┼─▶ Aevum RPC
+ └──────────────────────┘                └──────────────────────────────────────────────────────┘
 ```
 
 | Module (`packages/daemon/src/`) | Responsibility |
 |---|---|
 | `config.ts` | Price, metering interval, credit, rate limits and addresses. Validated with zod; the daemon refuses to start on a bad value. |
 | `chain.ts` | viem public and wallet clients over HTTPS. Aevum has no websockets, so it **polls** for `ChannelOpened` / `ChannelClosed` / `ChannelRefunded` logs in chunks of under 1000 blocks. It also sends `close()` and sweep transfers as legacy (type 0) transactions. |
-| `handshake.ts` | Public HTTPS API: `GET /v1/info` and `POST /v1/session`. |
-| `receipts.ts` | `POST /v1/receipt`. It listens on `10.8.0.1:7001` only, so it is reachable only from inside the tunnel. |
-| `meter.ts` | Reads `wg show wg0 transfer` every N seconds and enforces the credit limit. |
-| `wg.ts` | Thin wrapper around `wg` and `tc`, called with `execFile` (no shell) and fixed arguments. |
-| `scheduler.ts` | Closes channels before expiry, retries stuck transactions, sweeps earnings, and warns on low gas. |
+| `http.ts` | Two `node:http` servers, no framework. The public one (`GET /v1/info`, `POST /v1/session`) sits behind Caddy. The receipt one (`POST /v1/receipt`) listens on `10.8.0.1:7001` only, so it is reachable only from inside the tunnel. |
+| `service.ts` | The behaviour: admission, receipts, the metering tick, event sync, settlement and sweep. |
+| `meter.ts`, `receipts.ts`, `policy.ts` | Pure rules (billing and credit, receipt checks, binding and timing) with no I/O. |
+| `keystore.ts` | Decrypts the node keystore. |
+| `wg.ts` | Thin wrapper around `wg`, called with `execFile` (no shell). Every argument is validated before use. |
 | `store.ts` | SQLite persistence. |
 
 `packages/protocol` holds the EIP-712 types and domains, the pricing math and the API schemas. The client will import the same package. Its tests must reproduce the receipt digest from the Solidity test `test_HashReceipt_MatchesManualEIP712`.
@@ -85,7 +85,7 @@ The daemon runs these checks in order. The cheap checks come first, so junk requ
    - a WireGuard key already bound to another channel is also rejected.
 8. If the channel was cut off for non-payment, `latestReceipt` must clear the debt before the peer is re-added.
 
-On success the daemon allocates a `/32` from `10.8.0.0/16`. It runs `wg set wg0 peer <pub> allowed-ips 10.8.x.y/32` and adds the peer's `tc` class. It returns:
+On success the daemon allocates a `/32` from `10.8.0.0/16` and runs `wg set wg0 peer <pub> allowed-ips 10.8.x.y/32`. It returns:
 - the server's WG public key and the endpoint `188.240.81.16:51820`,
 - the client's tunnel IP,
 - the **price locked for this session**,
@@ -202,7 +202,7 @@ A future contract version could separate the `closer` and `payee` roles, so the 
 
 ## 7. Abuse controls
 
-The rules live in nftables and `tc` and are installed once. The daemon only adds and removes per-peer `tc` classes.
+The rules live in nftables and are installed once. The daemon never touches them.
 
 - **Blocked egress from `wg0`:**
   - TCP **25, 465 and 587** (SMTP spam);
@@ -210,7 +210,7 @@ The rules live in nftables and `tc` and are installed once. The daemon only adds
   - the server's own services, other than the receipt endpoint;
   - **peer-to-peer** traffic: `wg0 → wg0` forwarding is dropped.
 - **Rate limits:**
-  - **10 Mbit/s per peer** in each direction (HTB class per tunnel IP);
+  - **10 Mbit/s per peer** in each direction, policed by nftables per tunnel address (a dynamic set with `limit rate over 1250 kbytes/second`); excess packets are dropped and TCP slows down;
   - a connection-count limit per peer (`ct count`);
   - a global cap on the number of concurrent peers (config).
 - **API protection:**

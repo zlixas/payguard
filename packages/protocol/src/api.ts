@@ -42,6 +42,7 @@ export const errorCode = z.enum([
   "receipt_not_monotonic",
   "receipt_exceeds_deposit",
   "wrong_channel", // receipt for a channel other than the tunnel's own
+  "internal",
 ]);
 
 export const errorResponse = z.object({ error: errorCode, message: z.string() });
@@ -107,3 +108,9 @@ export type ReceiptRequest = z.infer<typeof receiptRequest>;
 export type ReceiptResponse = z.infer<typeof receiptResponse>;
 export type SessionRequest = z.infer<typeof sessionRequest>;
 export type SessionResponse = z.infer<typeof sessionResponse>;
+
+// What the daemon sends: the same shapes before parsing, with integers as decimal strings.
+export type ErrorResponseWire = z.input<typeof errorResponse>;
+export type InfoResponseWire = z.input<typeof infoResponse>;
+export type ReceiptResponseWire = z.input<typeof receiptResponse>;
+export type SessionResponseWire = z.input<typeof sessionResponse>;
