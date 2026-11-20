@@ -95,7 +95,18 @@ The script needs no channel and moves no money:
 
 The daemon leaves peers it does not know alone until its next restart.
 
-It ends with one of these results:
+If the split test passes, run the same check with the client's exact tunnel shape:
+
+```bash
+scripts/diag-exit.sh --full root@188.240.81.16
+```
+
+`--full` routes everything (IPv6 included) into the tunnel and sets DNS to 1.1.1.1, like
+`payguard connect`. It then reports routing, DNS, name lookups through the system resolver and the
+IPv6 block separately. Both modes call curl with `--noproxy '*'`, so a local HTTP(S) proxy from the
+environment (for example a DPI-bypass tool) does not distort the result.
+
+The split test ends with one of these results:
 - **the node forwards correctly:** the problem is on the Mac. Disconnect other VPNs (Tailscale, Proton VPN;
   check with `scutil --nc list`) and connect again.
 - **nothing gets out of the node:** the trace output shows which forward rule dropped the packets, and

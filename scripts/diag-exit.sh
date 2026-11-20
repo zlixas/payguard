@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Split-tunnel exit test for a PayGuard node. Run it on the Mac:
 #
-#   scripts/diag-exit.sh [root@188.240.81.16]
+#   scripts/diag-exit.sh [--full] [root@188.240.81.16]
+#
+# Default (split): only 10.8.0.1 and 1.1.1.1 go through the test tunnel, so other VPNs and DNS
+# cannot interfere; this tests the server. --full uses the same tunnel as `payguard connect`
+# (everything incl. IPv6, DNS 1.1.1.1) and tests routing, DNS and IPv6 on the Mac separately.
 #
 # Opens no channel and moves no money. It adds a temporary WireGuard peer on the server by hand,
 # routes only 10.8.0.1 and 1.1.1.1 through it (so other VPNs and DNS cannot interfere), traces the
@@ -10,7 +14,14 @@
 # It tells apart "the server does not forward/NAT" from "something on the Mac breaks the full tunnel".
 set -euo pipefail
 
-SERVER="${1:-root@188.240.81.16}"
+FULL=0
+SERVER=root@188.240.81.16
+for arg in "$@"; do
+  case "$arg" in
+    --full) FULL=1 ;;
+    *) SERVER="$arg" ;;
+  esac
+done
 HOST="${SERVER#*@}"
 SERVER_KEY="b7uGf7n6BXnDl1A8we6/Q7xPjl7hpnr82owCVTD+aCk=" # pinned, see README: Public node
 PORT=51820
@@ -40,8 +51,14 @@ remote() { ssh -o ControlMaster=auto -o ControlPath="$SOCK" -o ControlPersist=18
 
 KEY="$(wg genkey)"
 PUB="$(printf '%s' "$KEY" | wg pubkey)"
-printf '[Interface]\nPrivateKey = %s\nAddress = %s/32\n\n[Peer]\nPublicKey = %s\nEndpoint = %s:%s\nAllowedIPs = 10.8.0.1/32, 1.1.1.1/32\nPersistentKeepalive = 25\n' \
-  "$KEY" "$TEST_IP" "$SERVER_KEY" "$HOST" "$PORT" > "$CONF"
+if [[ $FULL -eq 1 ]]; then
+  # The same shape as packages/client/src/wireguard.ts renderConfig().
+  printf '[Interface]\nPrivateKey = %s\nAddress = %s/32, fd70:6775:6172:64::0:fa/128\nDNS = 1.1.1.1, 1.0.0.1\nMTU = 1420\n\n[Peer]\nPublicKey = %s\nEndpoint = %s:%s\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n' \
+    "$KEY" "$TEST_IP" "$SERVER_KEY" "$HOST" "$PORT" > "$CONF"
+else
+  printf '[Interface]\nPrivateKey = %s\nAddress = %s/32\n\n[Peer]\nPublicKey = %s\nEndpoint = %s:%s\nAllowedIPs = 10.8.0.1/32, 1.1.1.1/32\nPersistentKeepalive = 25\n' \
+    "$KEY" "$TEST_IP" "$SERVER_KEY" "$HOST" "$PORT" > "$CONF"
+fi
 unset KEY
 
 SERVER_TOUCHED=0
@@ -78,10 +95,24 @@ grep -E 'Interface for' <<<"$UP_LOG" || true
 sleep 2
 
 echo "==> tests"
-TUNNEL="$(curl -s -m 5 http://10.8.0.1:7001/v1/info || true)"
-EXIT_IP="$(curl -s -m 8 https://1.1.1.1/cdn-cgi/trace | sed -n 's/^ip=//p' || true)"
+# --noproxy: measure the tunnel itself, not a local HTTP(S) proxy from the environment.
+c() { curl --noproxy '*' -s "$@"; }
+TUNNEL="$(c -m 5 http://10.8.0.1:7001/v1/info || true)"
+EXIT_IP="$(c -m 8 https://1.1.1.1/cdn-cgi/trace | sed -n 's/^ip=//p' || true)"
 echo "  10.8.0.1 through the tunnel: ${TUNNEL:-no answer}"
 echo "  exit IP for 1.1.1.1:        ${EXIT_IP:-no answer}"
+if [[ $FULL -eq 1 ]]; then
+  DNS_DIRECT="$(dig +short +time=3 +tries=1 @1.1.1.1 example.com A | head -1 || true)"
+  NAMED_EXIT="$(c -m 8 https://cloudflare.com/cdn-cgi/trace | sed -n 's/^ip=//p' || true)"
+  V6="$(c -6 -m 6 'https://[2606:4700:4700::1111]/cdn-cgi/trace' | sed -n 's/^ip=//p' || true)"
+  echo "  DNS query to 1.1.1.1:        ${DNS_DIRECT:-no answer}"
+  echo "  exit IP by name (system DNS): ${NAMED_EXIT:-no answer}"
+  echo "  IPv6:                        ${V6:-blocked}"
+  echo "  route to 1.1.1.1:           $(route -n get 1.1.1.1 2>/dev/null | awk '/interface:/{print $2}')"
+  echo "  route to the node:          $(route -n get "$HOST" 2>/dev/null | awk '/interface:/{print $2}')"
+  echo "  system DNS servers:         $(scutil --dns | awk '/nameserver\[[0-9]\]/{print $3}' | sort -u | tr '\n' ' ')"
+  echo "  other VPNs connected:       $(scutil --nc list | grep -c '(Connected)')"
+fi
 sudo wg-quick down "$CONF" >/dev/null 2>&1 || true
 sleep 1
 
@@ -96,7 +127,18 @@ remote "echo '-- this peer (public key, received, sent):'
   grep '^define WAN' /etc/nftables.conf; ip -4 route show default"
 
 echo
-if [[ "$EXIT_IP" != "$HOST" && -z "$TUNNEL" && "$EXIT_IP" != "" ]]; then
+if [[ $FULL -eq 1 && "$EXIT_IP" == "$HOST" ]]; then
+  if [[ -n "${V6:-}" ]]; then
+    echo "RESULT: IPv6 LEAKS around the full tunnel (seen as $V6)."
+  elif [[ -z "${DNS_DIRECT:-}" ]]; then
+    echo "RESULT: routing works, but DNS to 1.1.1.1 through the tunnel does not answer."
+  elif [[ "${NAMED_EXIT:-}" != "$HOST" ]]; then
+    echo "RESULT: routing and DNS work, but name lookups through the system resolver do not (exit by name: ${NAMED_EXIT:-none})."
+    echo "        Something on the Mac (a DNS filter, proxy or other VPN) handles system DNS."
+  else
+    echo "RESULT: the full tunnel works: routing, DNS and the IPv6 block are all fine. payguard connect should work now."
+  fi
+elif [[ "$EXIT_IP" != "$HOST" && -z "$TUNNEL" && "$EXIT_IP" != "" ]]; then
   echo "RESULT: the test tunnel was not carrying traffic (1.1.1.1 left from $EXIT_IP, 10.8.0.1 silent)."
   echo "        Check the wg-quick output above and run again."
 elif [[ -z "$TUNNEL" ]]; then
