@@ -230,7 +230,7 @@ async function payLoop(p: LoopInput): Promise<{ reason: string; signed: bigint }
         const x = await exitCheck(p.dns);
         say(`\nexit IPv4 ${x.ipv4 ?? "unreachable"}${x.ipv4 === p.endpointIp ? " (the node)" : ""}  │  DNS via ${p.dns} ${x.dns ? "ok" : "FAILED"}  │  IPv6 ${x.ipv6 ? `REACHABLE as ${x.ipv6}` : "blocked"}`);
         if (x.ipv6) reason = "IPv6 leaks around the tunnel";
-        else if (x.ipv4 !== p.endpointIp) reason = x.ipv4 ? `traffic leaves from ${x.ipv4}, not the node` : "nothing gets out through the tunnel (see docs/DEPLOY.md: Troubleshooting)";
+        else if (x.ipv4 !== p.endpointIp) reason = x.ipv4 ? `traffic leaves from ${x.ipv4}, not the node` : "nothing gets out through the tunnel; run scripts/diag-exit.sh (docs/DEPLOY.md: Troubleshooting)";
         else if (!x.dns) reason = `DNS through the tunnel (${p.dns}) does not answer`;
       }
       redraw(statusLine({ usedBytes, nodeBilledBytes: state.nodeBilledBytes, paid: state.signedAmount, budget: p.budget, elapsedSec: Math.floor(elapsed()), note }));
