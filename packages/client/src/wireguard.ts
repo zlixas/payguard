@@ -129,3 +129,13 @@ export async function readCounters(iface: string): Promise<IfCounters> {
   const { stdout } = await execFileAsync("netstat", ["-I", iface, "-b", "-n"], { timeout: 5000 });
   return parseNetstat(stdout, iface);
 }
+
+/** Other VPNs macOS reports as connected (Tailscale, Proton VPN, ...). They can fight over routes and DNS. */
+export async function connectedVpns(): Promise<string[]> {
+  try {
+    const { stdout } = await execFileAsync("scutil", ["--nc", "list"], { timeout: 5000 });
+    return stdout.split("\n").filter((l) => l.includes("(Connected)")).map((l) => /"([^"]+)"/.exec(l)?.[1] ?? l.trim());
+  } catch {
+    return [];
+  }
+}

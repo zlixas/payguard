@@ -1,5 +1,6 @@
 // Talking to a node: GET /v1/info and POST /v1/session over HTTPS, then /v1/receipt and /v1/goodbye
 // through the tunnel. Every answer is schema-checked, and checked against the pin before it is used.
+import { Resolver } from "node:dns/promises";
 import { type Hex, isAddressEqual } from "viem";
 import {
   type Deployment,
@@ -82,17 +83,28 @@ export function sayGoodbye(receiptUrl: string) {
   return call(new URL("/v1/goodbye", receiptUrl).toString(), goodbyeResponse, {}, 5_000);
 }
 
-/** The tunnel's public IPv4 address as the internet sees it, and whether IPv6 gets out at all. */
-export async function leakCheck(): Promise<{ ipv4: string | undefined; ipv6: string | undefined }> {
-  const get = async (url: string) => {
+/**
+ * Where traffic leaves, measured without DNS: Cloudflare's trace page on IP literals reports the
+ * address it sees. DNS is checked separately, straight against the tunnel's resolver.
+ */
+export async function exitCheck(dnsServer: string): Promise<{ ipv4: string | undefined; ipv6: string | undefined; dns: boolean }> {
+  const trace = async (url: string) => {
     try {
       const res = await fetch(url, { signal: AbortSignal.timeout(6_000) });
-      return res.ok ? (await res.text()).trim() : undefined;
+      return /^ip=(.+)$/m.exec(await res.text())?.[1]?.trim();
     } catch {
       return undefined;
     }
   };
-  const [ipv4, ipv6] = await Promise.all([get("https://api.ipify.org"), get("https://api6.ipify.org")]);
-  return { ipv4, ipv6 };
+  const dns = async () => {
+    const resolver = new Resolver({ timeout: 4_000, tries: 1 });
+    resolver.setServers([dnsServer]);
+    try {
+      return (await resolver.resolve4("example.com")).length > 0;
+    } catch {
+      return false;
+    }
+  };
+  const [ipv4, ipv6, dnsOk] = await Promise.all([trace("https://1.1.1.1/cdn-cgi/trace"), trace("https://[2606:4700:4700::1111]/cdn-cgi/trace"), dns()]);
+  return { ipv4, ipv6, dns: dnsOk };
 }
-

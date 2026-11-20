@@ -133,9 +133,17 @@ so the user gets the unused deposit back within minutes. Like receipts, only the
   - **Client payment policy.** The credit must cover the client's receipt interval plus the traffic
     that flows while a receipt is in transit. Paying *after* use every 0.5 MB fails at full speed once
     latency passes ~0.4 s, because 0.5 MB + 1.25 MB/s × latency > 1 MB, and an honest client gets cut off.
-    The reference client therefore **stays 0.5 MB paid ahead and re-signs every 0.25 MB**. A simulation
-    in `packages/daemon/test/meter.test.ts` shows this survives up to 1 s of receipt latency at 10 Mbit/s.
-    The user risks at most 0.5 MB (0.0005 tUSD8) of prepaid traffic if the provider vanishes.
+    The reference client therefore stays **0.5 MB paid ahead and re-signs every 0.25 MB** of its own use.
+    Each receipt covers the smaller of:
+    - its own count + 0.5 MB, and
+    - the node's last reported bill + what the client has used since that report + the credit + 0.5 MB.
+
+    The second bound keeps payments tied to what the node actually measured: a client whose own count
+    runs high, or starts high, still pays only about the node's figure. The "used since that report"
+    term is needed because the node's figure lags by up to one metering interval (2.5 MB at full speed).
+    Capping at "node bill + credit" alone gets an honest client cut off at 10 Mbit/s; a mutation test
+    in `packages/client/test/usage.test.ts` shows it. The client counts from its first reading after
+    `wg-quick up`: macOS reuses utun interfaces without always resetting their counters.
 - **Counter resets.** The WG counters restart from 0 when the interface restarts or a peer is re-added. The daemon stores the last raw reading per peer and a running `billedBytes` total. A reading lower than the previous one is treated as a reset; the total is never decreased.
 - **Deposit cap.** When `billedBytes` approaches `deposit / pricePerByte`, the credit shrinks so the owed amount can never exceed the deposit.
 

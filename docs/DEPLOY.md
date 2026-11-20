@@ -77,3 +77,56 @@ cast send 0x5fCdAB157513586c3F9eD50d47dE53D5F7096cc6 "close(uint256,uint256,byte
   "$(jq -r .channelId $R)" "$(jq -r .cumulativeAmount $R)" "$(jq -r .signature $R)" \
   --account node --legacy --rpc-url https://rpc-test.qday.info
 ```
+
+## Troubleshooting: the tunnel is up but nothing gets out
+
+`payguard connect` checks the exit right after the first receipt. If it prints `exit IPv4 unreachable`, run
+this split-tunnel test. It needs no channel and moves no money: it adds a temporary peer by hand, and the
+daemon leaves peers it does not know alone until its next restart.
+
+It tells the two possible culprits apart:
+- the server's forwarding and NAT;
+- something on the Mac (another VPN, DNS) fighting over the full tunnel.
+
+On the Mac (WireGuard tools from `brew install wireguard-tools`):
+
+```bash
+mkdir -p ~/.payguard/diag && cd ~/.payguard/diag && umask 077
+wg genkey | tee key | wg pubkey > key.pub && cat key.pub        # copy this public key
+printf '[Interface]\nPrivateKey = %s\nAddress = 10.8.0.250/32\n\n[Peer]\nPublicKey = b7uGf7n6BXnDl1A8we6/Q7xPjl7hpnr82owCVTD+aCk=\nEndpoint = 188.240.81.16:51820\nAllowedIPs = 10.8.0.1/32, 1.1.1.1/32\nPersistentKeepalive = 25\n' "$(cat key)" > pgdiag.conf
+```
+
+Only 10.8.0.1 and 1.1.1.1 are routed into this tunnel, so other VPNs and DNS cannot interfere.
+
+On the server:
+
+```bash
+PUB=<the public key from the Mac>
+wg set wg0 peer "$PUB" allowed-ips 10.8.0.250/32
+nft insert rule inet filter forward iifname "wg0" meta nftrace set 1
+timeout 60 nft monitor trace > /root/pg-trace.txt &
+```
+
+On the Mac, within that minute:
+
+```bash
+sudo wg-quick up ~/.payguard/diag/pgdiag.conf
+curl -s -m 5 http://10.8.0.1:7001/v1/info; echo                 # the tunnel: a JSON "no such endpoint" error
+curl -s -m 8 https://1.1.1.1/cdn-cgi/trace | grep '^ip='         # the exit: expect ip=188.240.81.16
+sudo wg-quick down ~/.payguard/diag/pgdiag.conf
+```
+
+On the server, read the results and clean up:
+
+```bash
+wg show wg0 transfer
+grep -E 'verdict|policy' /root/pg-trace.txt | sort | uniq -c | head -30
+grep '^define WAN' /etc/nftables.conf; ip -4 route show default
+wg set wg0 peer "$PUB" remove; nft -f /etc/nftables.conf      # removes the peer and the trace rule
+```
+
+How to read the results:
+- **`ip=188.240.81.16`:** the node forwards correctly, so the problem is on the Mac. Disconnect other VPNs
+  (Tailscale, Proton VPN; check with `scutil --nc list`) and connect again.
+- **The second curl times out:** the trace shows which forward rule dropped the packets. Also check that
+  `define WAN` names the interface of the default route.

@@ -21,12 +21,12 @@ import {
   signSession,
   wgKeyToBytes32,
 } from "@payguard/protocol";
-import { checkInfo, checkSession, getInfo, leakCheck, openSession, sayGoodbye, sendReceipt } from "./node-api.ts";
+import { checkInfo, checkSession, exitCheck, getInfo, openSession, sayGoodbye, sendReceipt } from "./node-api.ts";
 import { findPinnedNode } from "./nodes.ts";
 import { UserVault } from "./onchain.ts";
 import { confirm, mb, promptHidden, redraw, statusLine, tusd8 } from "./terminal.ts";
-import { billableUpperBound, isOverbilled, nextReceipt, type PayState } from "./usage.ts";
-import { generateWgKeyPair, readCounters, renderConfig, wgQuick, which } from "./wireguard.ts";
+import { type PayState, billableUpperBound, initialPayState, isOverbilled, nextReceipt, sinceBaseline } from "./usage.ts";
+import { connectedVpns, generateWgKeyPair, readCounters, renderConfig, wgQuick, which } from "./wireguard.ts";
 
 const STATE_DIR = join(homedir(), ".payguard");
 const WG_CONF = join(STATE_DIR, "wg", "payguard.conf");
@@ -69,6 +69,8 @@ async function connect(opts: { node: string; budget: string; hours: string; acco
   const hours = Number(opts.hours);
   if (budget <= 0n) throw new UserError("--budget must be positive");
   if (!(hours > 0 && hours <= 72)) throw new UserError("--hours must be between 0 and 72");
+  const vpns = await connectedVpns();
+  if (vpns.length) say(`warning: other VPNs are connected (${vpns.join(", ")}). They can take over routes or DNS; disconnect them if the exit check fails.`);
 
   // 1. The node, checked against the pin before anything is signed.
   const info = await getInfo(pin.url);
@@ -120,7 +122,8 @@ async function connect(opts: { node: string; budget: string; hours: string; acco
     tunnelUp = true;
     say(`tunnel ${utun} up, address ${s.clientAddress}. Ctrl+C to disconnect.`);
 
-    const result = await payLoop({ utun, session, channelId: opened.channelId, receiptUrl: s.receiptUrl, pricePerMB: s.pricePerMB, budget, endpointIp: pin.endpoint.split(":")[0]! });
+    const dns = opts.dns.split(",").map((x) => x.trim());
+    const result = await payLoop({ utun, session, channelId: opened.channelId, receiptUrl: s.receiptUrl, pricePerMB: s.pricePerMB, creditBytes: s.creditBytes, budget, endpointIp: pin.endpoint.split(":")[0]!, dns: dns[0]! });
     record.signed = result.signed;
     saveRecord(opened.channelId, record);
     say();
@@ -165,17 +168,26 @@ function refundHint(channelId: bigint, expiry: number, nothingSigned: boolean): 
     : `If the node never closes, after ${when} get the deposit back with: payguard refund ${channelId}`);
 }
 
-type LoopInput = { utun: string; session: LocalAccount; channelId: bigint; receiptUrl: string; pricePerMB: bigint; budget: bigint; endpointIp: string };
+type LoopInput = {
+  utun: string;
+  session: LocalAccount;
+  channelId: bigint;
+  receiptUrl: string;
+  pricePerMB: bigint;
+  creditBytes: bigint;
+  budget: bigint;
+  endpointIp: string;
+  dns: string;
+};
 
 /** Pays as the counters grow until the budget is used, the user presses Ctrl+C, or something is wrong. */
 async function payLoop(p: LoopInput): Promise<{ reason: string; signed: bigint }> {
-  const policy = { pricePerMB: p.pricePerMB, deposit: p.budget, aheadBytes: BYTES_PER_MB / 2n, everyBytes: BYTES_PER_MB / 4n };
-  let state: PayState = { signedAmount: 0n, signedAtBytes: 0n };
-  let nodeBilled = 0n;
+  const policy = { pricePerMB: p.pricePerMB, deposit: p.budget, aheadBytes: BYTES_PER_MB / 2n, everyBytes: BYTES_PER_MB / 4n, creditBytes: p.creditBytes };
+  let state: PayState = initialPayState;
   let failures = 0;
   let note = "";
   let reason: string | undefined;
-  let leakChecked = false;
+  let exitChecked = false;
 
   const onSigint = () => {
     if (reason) {
@@ -185,12 +197,15 @@ async function payLoop(p: LoopInput): Promise<{ reason: string; signed: bigint }
     reason = "Ctrl+C";
   };
   process.on("SIGINT", onSigint);
+  // The tunnel is brand new: whatever its counters show now is not ours (macOS reuses utun interfaces).
+  const baseline = await readCounters(p.utun);
   const t0 = Date.now();
   const elapsed = () => (Date.now() - t0) / 1000;
+  const used = async () => billableUpperBound(sinceBaseline(await readCounters(p.utun), baseline), elapsed());
   try {
     while (!reason) {
-      const used = billableUpperBound(await readCounters(p.utun), elapsed());
-      const step = nextReceipt(used, state, policy);
+      const usedBytes = await used();
+      const step = nextReceipt(usedBytes, state, policy);
       if (step.kind === "budget_end") {
         reason = "budget used";
         break;
@@ -199,11 +214,10 @@ async function payLoop(p: LoopInput): Promise<{ reason: string; signed: bigint }
         try {
           const signature = await signReceipt(p.session, ctx, { channelId: p.channelId, cumulativeAmount: step.amount });
           const r = await sendReceipt(p.receiptUrl, p.channelId, step.amount, signature);
-          state = { signedAmount: r.acceptedAmount, signedAtBytes: used };
-          nodeBilled = r.billedBytes;
+          const now = await used();
+          state = { signedAmount: r.acceptedAmount, signedAtBytes: usedBytes, nodeBilledBytes: r.billedBytes, usedAtNodeReport: now };
           failures = 0;
           note = "";
-          const now = billableUpperBound(await readCounters(p.utun), elapsed());
           if (isOverbilled(r.billedBytes, now)) reason = `the node billed ${mb(r.billedBytes)}, more than the ${mb(now)} we can have used`;
         } catch (err) {
           failures++;
@@ -211,14 +225,15 @@ async function payLoop(p: LoopInput): Promise<{ reason: string; signed: bigint }
           if (failures >= 5) reason = "the node stopped answering";
         }
       }
-      if (!leakChecked && state.signedAmount > 0n) {
-        leakChecked = true;
-        const leak = await leakCheck();
-        say(`\nexit IPv4 ${leak.ipv4 ?? "unreachable"}${leak.ipv4 === p.endpointIp ? " (the node: traffic goes through the tunnel)" : ""}; IPv6 ${leak.ipv6 ? `REACHABLE as ${leak.ipv6}` : "blocked"}`);
-        if (leak.ipv4 !== p.endpointIp) reason = `traffic does not leave through the node (exit IP ${leak.ipv4})`;
-        else if (leak.ipv6) reason = "IPv6 leaks around the tunnel";
+      if (!exitChecked && state.signedAmount > 0n) {
+        exitChecked = true;
+        const x = await exitCheck(p.dns);
+        say(`\nexit IPv4 ${x.ipv4 ?? "unreachable"}${x.ipv4 === p.endpointIp ? " (the node)" : ""}  │  DNS via ${p.dns} ${x.dns ? "ok" : "FAILED"}  │  IPv6 ${x.ipv6 ? `REACHABLE as ${x.ipv6}` : "blocked"}`);
+        if (x.ipv6) reason = "IPv6 leaks around the tunnel";
+        else if (x.ipv4 !== p.endpointIp) reason = x.ipv4 ? `traffic leaves from ${x.ipv4}, not the node` : "nothing gets out through the tunnel (see docs/DEPLOY.md: Troubleshooting)";
+        else if (!x.dns) reason = `DNS through the tunnel (${p.dns}) does not answer`;
       }
-      redraw(statusLine({ usedBytes: used, nodeBilledBytes: nodeBilled, paid: state.signedAmount, budget: p.budget, elapsedSec: Math.floor(elapsed()), note }));
+      redraw(statusLine({ usedBytes, nodeBilledBytes: state.nodeBilledBytes, paid: state.signedAmount, budget: p.budget, elapsedSec: Math.floor(elapsed()), note }));
       if (!reason) await sleep(500);
     }
   } finally {

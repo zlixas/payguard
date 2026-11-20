@@ -5,6 +5,15 @@ import { costOfBytes } from "@payguard/protocol";
 export type IfCounters = { ipkts: bigint; ibytes: bigint; opkts: bigint; obytes: bigint };
 
 /**
+ * Counters since `base`. macOS reuses utun interfaces and does not always reset their counters, so
+ * a new tunnel can start with another VPN's totals; the first reading after `wg-quick up` is zero.
+ */
+export function sinceBaseline(now: IfCounters, base: IfCounters): IfCounters {
+  const d = (a: bigint, b: bigint) => (a >= b ? a - b : a);
+  return { ipkts: d(now.ipkts, base.ipkts), ibytes: d(now.ibytes, base.ibytes), opkts: d(now.opkts, base.opkts), obytes: d(now.obytes, base.obytes) };
+}
+
+/**
  * The node bills WireGuard's encrypted bytes, which macOS does not expose without root. Each data
  * packet costs its inner size + 16 (header) + 16 (auth tag) + up to 15 bytes of padding to a multiple
  * of 16. Handshakes (148 + 92 bytes) happen every 2 minutes and keepalives (32 bytes) every 25 s.
@@ -25,21 +34,46 @@ export type PayPolicy = {
   aheadBytes: bigint;
   /** Sign a new receipt after this much more use (DAEMON.md: 0.25 MB). */
   everyBytes: bigint;
+  /** The node's credit, from /v1/info. */
+  creditBytes: bigint;
 };
 
-/** The latest receipt the client signed, and how much it had used when it signed it. */
-export type PayState = { signedAmount: bigint; signedAtBytes: bigint };
+export type PayState = {
+  /** The latest receipt the node accepted. */
+  signedAmount: bigint;
+  /** Our own count when we signed it. */
+  signedAtBytes: bigint;
+  /** What the node said it had billed, in its latest receipt response. */
+  nodeBilledBytes: bigint;
+  /** Our own count when that response arrived. */
+  usedAtNodeReport: bigint;
+};
+
+export const initialPayState: PayState = { signedAmount: 0n, signedAtBytes: 0n, nodeBilledBytes: 0n, usedAtNodeReport: 0n };
 
 export type Step = { kind: "pay"; amount: bigint } | { kind: "wait" } | { kind: "budget_end" };
 
 /**
- * The first receipt goes out at once and prepays `aheadBytes`; after that, one every `everyBytes`.
- * When staying ahead would cost more than the deposit, the budget is used up: the client stops
- * rather than signing the whole deposit, and what it has not used comes back on close.
+ * What a receipt should cover: our use + `aheadBytes`, but never more than the node's own bill plus
+ * what we have used since it reported it, plus its credit and `aheadBytes`. The node's figure lags by
+ * up to one metering interval, which the "used since" term covers, so an honest client is not cut
+ * off; and a client whose own count runs high (or starts high) still pays only about what the node saw.
+ */
+export function coverage(usedBytes: bigint, s: PayState, p: PayPolicy): bigint {
+  const local = usedBytes + p.aheadBytes;
+  const sinceReport = usedBytes > s.usedAtNodeReport ? usedBytes - s.usedAtNodeReport : 0n;
+  const nodeCap = s.nodeBilledBytes + sinceReport + p.creditBytes + p.aheadBytes;
+  return local < nodeCap ? local : nodeCap;
+}
+
+/**
+ * The first receipt goes out at once; after that, one every `everyBytes` of our own use.
+ * The budget ends when staying ahead would need a receipt for the whole deposit (which makes the
+ * node close at once); what was not used comes back on close.
  */
 export function nextReceipt(usedBytes: bigint, s: PayState, p: PayPolicy): Step {
-  const want = costOfBytes(usedBytes + p.aheadBytes, p.pricePerMB);
-  // A receipt for the whole deposit makes the node close at once, so stop just before it.
+  if (costOfBytes(usedBytes + p.aheadBytes, p.pricePerMB) >= p.deposit) return { kind: "budget_end" };
+  const want = costOfBytes(coverage(usedBytes, s, p), p.pricePerMB);
   if (want >= p.deposit) return { kind: "budget_end" };
   const due = s.signedAmount === 0n || usedBytes - s.signedAtBytes >= p.everyBytes;
   return due && want > s.signedAmount ? { kind: "pay", amount: want } : { kind: "wait" };
