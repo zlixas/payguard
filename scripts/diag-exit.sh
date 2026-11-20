@@ -5,7 +5,8 @@
 #
 # Opens no channel and moves no money. It adds a temporary WireGuard peer on the server by hand,
 # routes only 10.8.0.1 and 1.1.1.1 through it (so other VPNs and DNS cannot interfere), traces the
-# server's forward chain, and removes everything again at the end, also on Ctrl+C or failure.
+# server's forward chain for that peer only, and removes everything again at the end (peer, trace
+# rules, trace file), also on Ctrl+C or failure.
 # It tells apart "the server does not forward/NAT" from "something on the Mac breaks the full tunnel".
 set -euo pipefail
 
@@ -17,6 +18,8 @@ TEST_IP=10.8.0.250
 DIR="$HOME/.payguard/diag"
 CONF="$DIR/pgdiag.conf"
 SOCK="$DIR/ssh-%C"
+# Private, randomly named trace file on the server; deleted in cleanup.
+TRACE="/root/pg-trace-$(openssl rand -hex 8).txt"
 
 if ! command -v wg >/dev/null || ! command -v wg-quick >/dev/null; then
   echo "WireGuard tools missing: brew install wireguard-tools" >&2
@@ -41,8 +44,8 @@ cleanup() {
   sudo wg-quick down "$CONF" >/dev/null 2>&1 || true
   rm -f "$CONF"
   if [[ $SERVER_TOUCHED -eq 1 ]]; then
-    remote "wg set wg0 peer '$PUB' remove 2>/dev/null; nft -f /etc/nftables.conf" \
-      || echo "warning: server cleanup failed; on the server run: wg set wg0 peer $PUB remove; nft -f /etc/nftables.conf" >&2
+    remote "wg set wg0 peer '$PUB' remove 2>/dev/null; pkill -f 'nft monitor trace' 2>/dev/null; rm -f '$TRACE'; nft -f /etc/nftables.conf" \
+      || echo "warning: server cleanup failed; on the server run: wg set wg0 peer $PUB remove; rm -f $TRACE; nft -f /etc/nftables.conf" >&2
   fi
   ssh -o ControlPath="$SOCK" -O exit "$SERVER" >/dev/null 2>&1 || true
 }
@@ -53,8 +56,11 @@ SERVER_TOUCHED=1
 remote "set -e
   [ \"\$(wg show wg0 public-key)\" = '$SERVER_KEY' ] || { echo 'the server WireGuard key differs from the pinned one' >&2; exit 1; }
   wg set wg0 peer '$PUB' allowed-ips $TEST_IP/32
-  nft insert rule inet filter forward iifname wg0 meta nftrace set 1
-  nohup timeout 60 nft monitor trace > /root/pg-trace.txt 2>&1 < /dev/null &"
+  # Trace only the test peer's own packets: other users' traffic is never recorded.
+  nft insert rule inet filter forward iifname wg0 ip saddr $TEST_IP meta nftrace set 1
+  nft insert rule inet filter forward oifname wg0 ip daddr $TEST_IP meta nftrace set 1
+  (umask 077 && : > '$TRACE')
+  nohup timeout 60 nft monitor trace > '$TRACE' 2>&1 < /dev/null &"
 
 echo "==> Mac: test tunnel up (sudo may ask for your login password)"
 sudo wg-quick up "$CONF" 2>&1 | grep -E 'Interface for|error' || true
@@ -72,9 +78,9 @@ echo "==> server: what it saw"
 remote "echo '-- this peer (public key, received, sent):'
   wg show wg0 transfer | grep -F '$PUB' || echo 'no traffic from the test peer'
   echo '-- forward chain verdicts:'
-  grep -oE 'verdict [a-z]+|policy [a-z]+' /root/pg-trace.txt | sort | uniq -c || true
+  grep -oE 'verdict [a-z]+|policy [a-z]+' '$TRACE' | sort | uniq -c || true
   echo '-- rules that dropped packets:'
-  grep -E 'rule .*drop' /root/pg-trace.txt | sed -E 's/^trace id [0-9a-f]+ //' | sort | uniq -c | head -10 || true
+  grep -E 'rule .*drop' '$TRACE' | sed -E 's/^trace id [0-9a-f]+ //' | sort | uniq -c | head -10 || true
   echo '-- WAN interface in the firewall vs the default route:'
   grep '^define WAN' /etc/nftables.conf; ip -4 route show default"
 
