@@ -20,11 +20,16 @@ CONF="$DIR/pgdiag.conf"
 SOCK="$DIR/ssh-%C"
 # Private, randomly named trace file on the server; deleted in cleanup.
 TRACE="/root/pg-trace-$(openssl rand -hex 8).txt"
+TRACE_PID="${TRACE%.txt}.pid"
 
 if ! command -v wg >/dev/null || ! command -v wg-quick >/dev/null; then
   echo "WireGuard tools missing: brew install wireguard-tools" >&2
   exit 1
 fi
+
+# Ask for the Mac password before touching the server, so a typo cannot leave the test half done.
+echo "==> Mac: sudo is needed for wg-quick (your Mac login password)"
+sudo -v
 
 mkdir -p "$DIR"
 chmod 700 "$DIR"
@@ -44,8 +49,8 @@ cleanup() {
   sudo wg-quick down "$CONF" >/dev/null 2>&1 || true
   rm -f "$CONF"
   if [[ $SERVER_TOUCHED -eq 1 ]]; then
-    remote "wg set wg0 peer '$PUB' remove 2>/dev/null; pkill -f 'nft monitor trace' 2>/dev/null; rm -f '$TRACE'; nft -f /etc/nftables.conf" \
-      || echo "warning: server cleanup failed; on the server run: wg set wg0 peer $PUB remove; rm -f $TRACE; nft -f /etc/nftables.conf" >&2
+    remote "wg set wg0 peer '$PUB' remove 2>/dev/null; [ -f '$TRACE_PID' ] && kill \$(cat '$TRACE_PID') 2>/dev/null; rm -f '$TRACE' '$TRACE_PID'; nft -f /etc/nftables.conf" \
+      || echo "warning: server cleanup failed; on the server run: wg set wg0 peer $PUB remove; rm -f $TRACE $TRACE_PID; nft -f /etc/nftables.conf" >&2
   fi
   ssh -o ControlPath="$SOCK" -O exit "$SERVER" >/dev/null 2>&1 || true
 }
@@ -60,10 +65,16 @@ remote "set -e
   nft insert rule inet filter forward iifname wg0 ip saddr $TEST_IP meta nftrace set 1
   nft insert rule inet filter forward oifname wg0 ip daddr $TEST_IP meta nftrace set 1
   (umask 077 && : > '$TRACE')
-  nohup timeout 60 nft monitor trace > '$TRACE' 2>&1 < /dev/null &"
+  nohup timeout 60 nft monitor trace > '$TRACE' 2>&1 < /dev/null &
+  echo \$! > '$TRACE_PID'"
 
-echo "==> Mac: test tunnel up (sudo may ask for your login password)"
-sudo wg-quick up "$CONF" 2>&1 | grep -E 'Interface for|error' || true
+echo "==> Mac: test tunnel up"
+if ! UP_LOG="$(sudo wg-quick up "$CONF" 2>&1)"; then
+  echo "$UP_LOG" >&2
+  echo "RESULT: wg-quick up failed on the Mac (see above); nothing was tested." >&2
+  exit 1
+fi
+grep -E 'Interface for' <<<"$UP_LOG" || true
 sleep 2
 
 echo "==> tests"
@@ -85,7 +96,10 @@ remote "echo '-- this peer (public key, received, sent):'
   grep '^define WAN' /etc/nftables.conf; ip -4 route show default"
 
 echo
-if [[ -z "$TUNNEL" ]]; then
+if [[ "$EXIT_IP" != "$HOST" && -z "$TUNNEL" && "$EXIT_IP" != "" ]]; then
+  echo "RESULT: the test tunnel was not carrying traffic (1.1.1.1 left from $EXIT_IP, 10.8.0.1 silent)."
+  echo "        Check the wg-quick output above and run again."
+elif [[ -z "$TUNNEL" ]]; then
   echo "RESULT: the tunnel itself does not work (10.8.0.1 did not answer)."
 elif [[ "$EXIT_IP" == "$HOST" ]]; then
   echo "RESULT: the node forwards correctly (exit $EXIT_IP). The problem is on the Mac:"
