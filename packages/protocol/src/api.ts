@@ -61,6 +61,8 @@ export const infoResponse = z.object({
     counted: z.string(),
     creditBytes: uintString,
     meterIntervalSec: z.int().positive(),
+    /** Per-peer rate limit. Optional: nodes before this field existed police at 10 Mbit/s. */
+    peerRateBytesPerSec: uintString.optional(),
   }),
   minRemainingSec: z.int().nonnegative(),
   closeMarginSec: z.int().nonnegative(),

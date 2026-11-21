@@ -1,42 +1,49 @@
 #!/usr/bin/env node
 // payguard: the PayGuard reference client (macOS).
 //
+//   payguard setup                       install the pinned wireproxy (once)
 //   payguard connect --node https://188-240-81-16.sslip.io --budget 0.2
+//                                        app-level proxy on 127.0.0.1:1080 (SOCKS5) and :1081 (HTTP)
+//   payguard connect ... --full-tunnel   the whole machine through wg-quick (needs sudo)
 //   payguard status <channelId>
 //   payguard refund <channelId>          after expiry, if the node never closed
-//   payguard down                        remove a tunnel left behind by a crash
+//   payguard down                        remove a full tunnel left behind by a crash
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { type LocalAccount, type Hash, parseUnits } from "viem";
+import { type Hash, type LocalAccount, parseUnits } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import {
-  BYTES_PER_MB,
+  type InfoResponse,
+  type SessionResponse,
   aevumTestnet,
   aevumTestnetDeployment,
   bytesPaidFor,
   decryptKeystore,
-  signReceipt,
   signSession,
   wgKeyToBytes32,
 } from "@payguard/protocol";
-import { checkInfo, checkSession, exitCheck, getInfo, openSession, sayGoodbye, sendReceipt } from "./node-api.ts";
-import { findPinnedNode } from "./nodes.ts";
+import { checkInfo, checkSession, getInfo, openSession, sayGoodbye } from "./node-api.ts";
+import { type PinnedNode, findPinnedNode } from "./nodes.ts";
 import { UserVault } from "./onchain.ts";
-import { confirm, mb, promptHidden, redraw, statusLine, tusd8 } from "./terminal.ts";
-import { type PayState, billableUpperBound, initialPayState, isOverbilled, nextReceipt, sinceBaseline } from "./usage.ts";
-import { connectedVpns, generateWgKeyPair, readCounters, renderConfig, wgQuick, which } from "./wireguard.ts";
+import { type PayLoopResult, payLoop } from "./payloop.ts";
+import { confirm, mb, promptHidden, tusd8 } from "./terminal.ts";
+import { type Tunnel } from "./tunnel.ts";
+import { FullTunnel } from "./tunnel-full.ts";
+import { ProxyTunnel, assertWireproxy, installWireproxy, newCredentials, WIREPROXY, WIREPROXY_BIN } from "./tunnel-proxy.ts";
+import { DEFAULT_PEER_RATE, policyFor } from "./usage.ts";
+import { connectedVpns, generateWgKeyPair, wgQuick, which } from "./wireguard.ts";
 
 const STATE_DIR = join(homedir(), ".payguard");
 const WG_CONF = join(STATE_DIR, "wg", "payguard.conf");
+const PROXY_CONF = join(STATE_DIR, "run", "wireproxy.conf");
 const EXPLORER = aevumTestnet.blockExplorers.default.url;
 const deployment = aevumTestnetDeployment;
 const ctx = { chainId: deployment.chainId, vault: deployment.vault };
 
 class UserError extends Error {}
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const say = (s = "") => console.log(s);
 
 async function unlock(name: string): Promise<LocalAccount> {
@@ -58,19 +65,53 @@ function saveRecord(channelId: bigint, record: Record<string, unknown>): void {
   writeFileSync(join(dir, `${channelId}.json`), `${JSON.stringify(record, (_k, v) => (typeof v === "bigint" ? v.toString() : v), 2)}\n`, { mode: 0o600 });
 }
 
-// ---------------------------------------------------------------- connect
+// ---------------------------------------------------------------- shared: open a channel and bring a tunnel up
 
-async function connect(opts: { node: string; budget: string; hours: string; account: string; maxPrice: string; dns: string; rpc?: string }) {
+export type ConnectOptions = {
+  node: string;
+  budget: string;
+  hours: string;
+  account: string;
+  maxPrice: string;
+  dns: string;
+  rpc?: string;
+  fullTunnel: boolean;
+  socksPort: number;
+  httpPort: number;
+};
+
+type Connection = {
+  pin: PinnedNode;
+  info: InfoResponse;
+  vault: UserVault;
+  session: LocalAccount;
+  channelId: bigint;
+  expiry: number;
+  budget: bigint;
+  s: SessionResponse;
+  tunnel: Tunnel;
+  record: { node: string; channelId: bigint; deposit: bigint; expiry: number; openTx: Hash; signed: bigint };
+};
+
+/**
+ * Checks the node against its pin, asks before the one transaction, opens the channel, does the
+ * handshake and brings the tunnel up. If anything fails after open(), the tunnel is removed and the
+ * user is told how to get the deposit back.
+ */
+async function establish(opts: ConnectOptions): Promise<Connection | undefined> {
   const pin = findPinnedNode(opts.node);
   if (!pin) throw new UserError(`${opts.node} is not a pinned node (see README: Public node)`);
-  if (!which("wg-quick")) throw new UserError("wg-quick not found. Install it with: brew install wireguard-tools");
+  if (opts.fullTunnel && !which("wg-quick")) throw new UserError("wg-quick not found. Install it with: brew install wireguard-tools");
+  if (!opts.fullTunnel) await assertWireproxy().catch((e: Error) => Promise.reject(new UserError(e.message)));
   const budget = parseUnits(opts.budget, 6);
   const maxPrice = parseUnits(opts.maxPrice, 6);
   const hours = Number(opts.hours);
   if (budget <= 0n) throw new UserError("--budget must be positive");
   if (!(hours > 0 && hours <= 72)) throw new UserError("--hours must be between 0 and 72");
-  const vpns = await connectedVpns();
-  if (vpns.length) say(`warning: other VPNs are connected (${vpns.join(", ")}). They can take over routes or DNS; disconnect them if the exit check fails.`);
+  if (opts.fullTunnel) {
+    const vpns = await connectedVpns();
+    if (vpns.length) say(`warning: other VPNs are connected (${vpns.join(", ")}). They can take over routes or DNS; disconnect them if the exit check fails.`);
+  }
 
   // 1. The node, checked against the pin before anything is signed.
   const info = await getInfo(pin.url);
@@ -80,6 +121,7 @@ async function connect(opts: { node: string; budget: string; hours: string; acco
   say(`node      ${pin.url}  (provider ${info.provider}, pinned)`);
   say(`price     ${tusd8(info.pricePerMB)} per MB (1 MB = ${info.billing.bytesPerMB} bytes, ${info.billing.directions})`);
   say(`billing   ${info.billing.counted}`);
+  say(`mode      ${opts.fullTunnel ? "full tunnel: every app on this Mac goes through the node" : `app-level proxy on 127.0.0.1: only apps you point at it go through the node and are billed`}`);
 
   // 2. The wallet and the plan.
   const account = await unlock(opts.account);
@@ -95,7 +137,10 @@ async function connect(opts: { node: string; budget: string; hours: string; acco
   say(`  expiry    ${new Date(expiry * 1000).toLocaleString()}  (unused deposit comes back when the channel closes)`);
   say(`  gas       ≤ ${(Number(gas) / 1e18).toFixed(6)} tQDAY, one transaction (permit, no separate approve)`);
   say(`  wallet    ${tusd8(token)} now`);
-  if (!(await confirm("Send the open() transaction?"))) return say("Nothing sent.");
+  if (!(await confirm("Send the open() transaction?"))) {
+    say("Nothing sent.");
+    return undefined;
+  }
 
   // 3. A fresh session key, in memory only: it signs receipts, and can never move funds.
   const session = privateKeyToAccount(generatePrivateKey());
@@ -104,7 +149,6 @@ async function connect(opts: { node: string; budget: string; hours: string; acco
   saveRecord(opened.channelId, record);
   say(`channel #${opened.channelId} open: ${EXPLORER}/tx/${opened.txHash}`);
 
-  let tunnelUp = false;
   try {
     // 4. Handshake: bind a new WireGuard key to the channel; the answer must carry the pinned server key.
     const wg = generateWgKeyPair();
@@ -114,50 +158,60 @@ async function connect(opts: { node: string; budget: string; hours: string; acco
     const sessionProblems = checkSession(s, pin, info.pricePerMB);
     if (sessionProblems.length) throw new UserError(`handshake refused:\n  - ${sessionProblems.join("\n  - ")}`);
 
-    // 5. Tunnel up. Everything, IPv6 included, goes through it.
-    mkdirSync(join(STATE_DIR, "wg"), { recursive: true, mode: 0o700 });
-    writeFileSync(WG_CONF, renderConfig({ channelId: opened.channelId, privateKey: wg.privateKey, address: s.clientAddress, serverPublicKey: pin.wgPublicKey, endpoint: pin.endpoint, dns: opts.dns.split(",").map((x) => x.trim()) }), { mode: 0o600 });
-    say("bringing the tunnel up (sudo wg-quick; macOS may ask for your login password)");
-    const utun = await wgQuick("up", WG_CONF);
-    tunnelUp = true;
-    say(`tunnel ${utun} up, address ${s.clientAddress}. Ctrl+C to disconnect.`);
-
+    // 5. The tunnel.
     const dns = opts.dns.split(",").map((x) => x.trim());
-    const result = await payLoop({ utun, session, channelId: opened.channelId, receiptUrl: s.receiptUrl, pricePerMB: s.pricePerMB, creditBytes: s.creditBytes, budget, endpointIp: pin.endpoint.split(":")[0]!, dns: dns[0]! });
-    record.signed = result.signed;
-    saveRecord(opened.channelId, record);
-    say();
-    say(`stopping: ${result.reason}`);
-
-    let closing = false;
-    try {
-      closing = (await sayGoodbye(s.receiptUrl)).closing;
-    } catch {
-      // The node may already have cut the tunnel; it still closes before expiry with our latest receipt.
-    }
-    await wgQuick("down", WG_CONF);
-    tunnelUp = false;
-    rmSync(WG_CONF, { force: true });
-    say("tunnel down");
-
-    if (!closing) return refundHint(opened.channelId, expiry, result.signed === 0n);
-    say("waiting for the node to close the channel on chain…");
-    const settled = await vault.waitSettled(opened.channelId, 5 * 60_000);
-    if (settled?.kind === "closed") {
-      say(`channel #${opened.channelId} closed: ${EXPLORER}/tx/${settled.txHash}`);
-      say(`  paid to node  ${tusd8(settled.paidToProvider)}`);
-      say(`  refunded      ${tusd8(settled.refundedToUser)}`);
-      say(`  wallet        ${tusd8((await vault.balances()).token)}`);
+    let tunnel: Tunnel;
+    if (opts.fullTunnel) {
+      mkdirSync(join(STATE_DIR, "wg"), { recursive: true, mode: 0o700 });
+      say("bringing the tunnel up (sudo wg-quick; macOS may ask for your login password)");
+      const t = await FullTunnel.start({ channelId: opened.channelId, privateKey: wg.privateKey, address: s.clientAddress, serverPublicKey: pin.wgPublicKey, endpoint: pin.endpoint, dns }, WG_CONF);
+      say(`tunnel ${t.utun} up, address ${s.clientAddress}. Ctrl+C to disconnect.`);
+      tunnel = t;
     } else {
-      say("the node has not closed yet; it must close before expiry with your latest receipt.");
-      refundHint(opened.channelId, expiry, false);
+      mkdirSync(join(STATE_DIR, "run"), { recursive: true, mode: 0o700 });
+      const t = await ProxyTunnel.start(
+        { privateKey: wg.privateKey, address: s.clientAddress, serverPublicKey: pin.wgPublicKey, endpoint: pin.endpoint, dns: dns[0]!, socksPort: opts.socksPort, httpPort: opts.httpPort, ...newCredentials() },
+        PROXY_CONF,
+      );
+      tunnel = t;
     }
+    return { pin, info, vault, session, channelId: opened.channelId, expiry, budget, s, tunnel, record };
   } catch (err) {
-    if (tunnelUp) await wgQuick("down", WG_CONF).catch(() => say(`could not remove the tunnel; run: payguard down`));
-    rmSync(WG_CONF, { force: true });
     say(`\nchannel #${opened.channelId} stays open on chain.`);
-    refundHint(opened.channelId, expiry, record.signed === 0n);
+    refundHint(opened.channelId, expiry, true);
     throw err;
+  }
+}
+
+function policyOf(c: Connection) {
+  const rate = c.info.billing.peerRateBytesPerSec ?? DEFAULT_PEER_RATE;
+  return policyFor(rate, c.s.pricePerMB, c.budget, c.s.creditBytes);
+}
+
+/** Says goodbye (the node closes now), removes the tunnel and reports how the channel settled. */
+async function finish(c: Connection, result: PayLoopResult): Promise<void> {
+  c.record.signed = result.signed;
+  saveRecord(c.channelId, c.record);
+  let closing = false;
+  try {
+    closing = (await sayGoodbye(c.s.receiptUrl, c.tunnel.dispatcher)).closing;
+  } catch {
+    // The node may already have cut the tunnel; it still closes before expiry with our latest receipt.
+  }
+  await c.tunnel.down();
+  say("tunnel down");
+
+  if (!closing) return refundHint(c.channelId, c.expiry, result.signed === 0n);
+  say("waiting for the node to close the channel on chain…");
+  const settled = await c.vault.waitSettled(c.channelId, 5 * 60_000);
+  if (settled?.kind === "closed") {
+    say(`channel #${c.channelId} closed: ${EXPLORER}/tx/${settled.txHash}`);
+    say(`  paid to node  ${tusd8(settled.paidToProvider)}`);
+    say(`  refunded      ${tusd8(settled.refundedToUser)}`);
+    say(`  wallet        ${tusd8((await c.vault.balances()).token)}`);
+  } else {
+    say("the node has not closed yet; it must close before expiry with your latest receipt.");
+    refundHint(c.channelId, c.expiry, false);
   }
 }
 
@@ -168,81 +222,41 @@ function refundHint(channelId: bigint, expiry: number, nothingSigned: boolean): 
     : `If the node never closes, after ${when} get the deposit back with: payguard refund ${channelId}`);
 }
 
-type LoopInput = {
-  utun: string;
-  session: LocalAccount;
-  channelId: bigint;
-  receiptUrl: string;
-  pricePerMB: bigint;
-  creditBytes: bigint;
-  budget: bigint;
-  endpointIp: string;
-  dns: string;
-};
+// ---------------------------------------------------------------- connect
 
-/** Pays as the counters grow until the budget is used, the user presses Ctrl+C, or something is wrong. */
-async function payLoop(p: LoopInput): Promise<{ reason: string; signed: bigint }> {
-  const policy = { pricePerMB: p.pricePerMB, deposit: p.budget, aheadBytes: BYTES_PER_MB / 2n, everyBytes: BYTES_PER_MB / 4n, creditBytes: p.creditBytes };
-  let state: PayState = initialPayState;
-  let failures = 0;
-  let note = "";
-  let reason: string | undefined;
-  let exitChecked = false;
-
-  const onSigint = () => {
-    if (reason) {
-      say("\nforcing: removing the tunnel");
-      void wgQuick("down", WG_CONF).finally(() => process.exit(130));
-    }
-    reason = "Ctrl+C";
-  };
-  process.on("SIGINT", onSigint);
-  // The tunnel is brand new: whatever its counters show now is not ours (macOS reuses utun interfaces).
-  const baseline = await readCounters(p.utun);
-  const t0 = Date.now();
-  const elapsed = () => (Date.now() - t0) / 1000;
-  const used = async () => billableUpperBound(sinceBaseline(await readCounters(p.utun), baseline), elapsed());
+async function connect(opts: ConnectOptions) {
+  const c = await establish(opts);
+  if (!c) return;
+  let result: PayLoopResult;
   try {
-    while (!reason) {
-      const usedBytes = await used();
-      const step = nextReceipt(usedBytes, state, policy);
-      if (step.kind === "budget_end") {
-        reason = "budget used";
-        break;
-      }
-      if (step.kind === "pay") {
-        try {
-          const signature = await signReceipt(p.session, ctx, { channelId: p.channelId, cumulativeAmount: step.amount });
-          const r = await sendReceipt(p.receiptUrl, p.channelId, step.amount, signature);
-          const now = await used();
-          state = { signedAmount: r.acceptedAmount, signedAtBytes: usedBytes, nodeBilledBytes: r.billedBytes, usedAtNodeReport: now };
-          failures = 0;
-          note = "";
-          if (isOverbilled(r.billedBytes, now)) reason = `the node billed ${mb(r.billedBytes)}, more than the ${mb(now)} we can have used`;
-        } catch (err) {
-          failures++;
-          note = `receipt failed ×${failures}: ${err instanceof Error ? err.message : String(err)}`;
-          if (failures >= 5) reason = "the node stopped answering";
-        }
-      }
-      if (!exitChecked && state.signedAmount > 0n) {
-        exitChecked = true;
-        const x = await exitCheck(p.dns);
-        say(`\nexit IPv4 ${x.ipv4 ?? "unreachable"}${x.ipv4 === p.endpointIp ? " (the node)" : ""}  │  DNS via ${p.dns} ${x.dns ? "ok" : "FAILED"}  │  IPv6 ${x.ipv6 ? `REACHABLE as ${x.ipv6}` : "blocked"}`);
-        if (x.ipv6) reason = "IPv6 leaks around the tunnel";
-        else if (x.ipv4 !== p.endpointIp) reason = x.ipv4 ? `traffic leaves from ${x.ipv4}, not the node` : "nothing gets out through the tunnel; run scripts/diag-exit.sh (docs/DEPLOY.md: Troubleshooting)";
-        else if (!x.dns) reason = `DNS through the tunnel (${p.dns}) does not answer`;
-      }
-      redraw(statusLine({ usedBytes, nodeBilledBytes: state.nodeBilledBytes, paid: state.signedAmount, budget: p.budget, elapsedSec: Math.floor(elapsed()), note }));
-      if (!reason) await sleep(500);
+    if (c.tunnel instanceof ProxyTunnel) {
+      say("proxy ready. Only apps pointed at it go through the node, and only their traffic is billed:");
+      say(`  HTTP     ${c.tunnel.httpUrl}    (HTTPS sites; CONNECT only)`);
+      say(`  SOCKS5   ${c.tunnel.socksUrl}`);
+      say(`  try      curl -x ${c.tunnel.httpUrl} https://1.1.1.1/cdn-cgi/trace`);
+      say(`  or       export HTTPS_PROXY=${c.tunnel.httpUrl} ALL_PROXY=${c.tunnel.socksUrl}`);
+      say("Ctrl+C to disconnect.");
     }
-  } finally {
-    process.off("SIGINT", onSigint);
+    result = await payLoop({ tunnel: c.tunnel, session: c.session, ctx, channelId: c.channelId, receiptUrl: c.s.receiptUrl, policy: policyOf(c) });
+  } catch (err) {
+    await c.tunnel.down().catch(() => say("could not remove the tunnel; for --full-tunnel run: payguard down"));
+    say(`\nchannel #${c.channelId} stays open on chain until the node closes it.`);
+    refundHint(c.channelId, c.expiry, c.record.signed === 0n);
+    throw err;
   }
-  return { reason: reason!, signed: state.signedAmount };
+  say();
+  say(`stopping: ${result.reason}`);
+  await finish(c, result);
 }
 
-// ---------------------------------------------------------------- status, refund, down
+// ---------------------------------------------------------------- setup, status, refund, down
+
+async function setup() {
+  say(`installing wireproxy ${WIREPROXY.version} (github.com/windtf/wireproxy, ISC) to ${WIREPROXY_BIN}`);
+  say("the download is checked against a sha256 pinned in packages/client/src/tunnel-proxy.ts");
+  await installWireproxy();
+  say("ok");
+}
 
 async function status(id: bigint) {
   const vault = new UserVault(deployment, aevumTestnet, privateKeyToAccount(generatePrivateKey()));
@@ -268,6 +282,11 @@ async function refund(id: bigint, accountName: string) {
 
 // ---------------------------------------------------------------- main
 
+function port(value: string, flag: string): number {
+  if (!/^\d+$/.test(value)) throw new UserError(`${flag} must be a port number`);
+  return Number(value);
+}
+
 async function main() {
   const { positionals, values } = parseArgs({
     allowPositionals: true,
@@ -279,11 +298,27 @@ async function main() {
       "max-price": { type: "string", default: "0.001" },
       dns: { type: "string", default: "1.1.1.1,1.0.0.1" },
       rpc: { type: "string" },
+      "full-tunnel": { type: "boolean", default: false },
+      "socks-port": { type: "string", default: "1080" },
+      "http-port": { type: "string", default: "1081" },
     },
   });
   const [command, arg] = positionals;
   if (command === "connect" && values.node) {
-    await connect({ node: values.node, budget: values.budget, hours: values.hours, account: values.account, maxPrice: values["max-price"], dns: values.dns, rpc: values.rpc });
+    await connect({
+      node: values.node,
+      budget: values.budget,
+      hours: values.hours,
+      account: values.account,
+      maxPrice: values["max-price"],
+      dns: values.dns,
+      rpc: values.rpc,
+      fullTunnel: values["full-tunnel"],
+      socksPort: port(values["socks-port"], "--socks-port"),
+      httpPort: port(values["http-port"], "--http-port"),
+    });
+  } else if (command === "setup") {
+    await setup();
   } else if (command === "status" && arg && /^\d+$/.test(arg)) {
     await status(BigInt(arg));
   } else if (command === "refund" && arg && /^\d+$/.test(arg)) {
@@ -293,7 +328,9 @@ async function main() {
     rmSync(WG_CONF, { force: true });
     say("tunnel down");
   } else {
-    say("usage: payguard connect --node <url> [--budget 0.2] [--hours 1] [--account user] [--max-price 0.001]");
+    say("usage: payguard setup");
+    say("       payguard connect --node <url> [--budget 0.2] [--hours 1] [--account user] [--max-price 0.001]");
+    say("                        [--socks-port 1080] [--http-port 1081] [--full-tunnel]");
     say("       payguard status <channelId> | payguard refund <channelId> | payguard down");
     process.exitCode = 2;
   }

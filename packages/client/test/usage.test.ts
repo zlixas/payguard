@@ -132,3 +132,13 @@ test("parseNetstat reads the utun <Link#> row from macOS netstat -I -b -n", () =
   assert.deepEqual(parseNetstat(out, "utun6"), { ipkts: 1234n, ibytes: 5678901n, opkts: 987n, obytes: 123456n });
   assert.throws(() => parseNetstat(out, "utun7"), /no counters/);
 });
+
+test("receipt spacing and prepayment scale with the node's per-peer rate", async () => {
+  const { policyFor } = await import("../src/usage.ts");
+  const slow = policyFor(1_250_000n, PRICE, 200_000n, MB); // 10 Mbit/s: the DAEMON.md values
+  assert.equal(slow.everyBytes, MB / 4n);
+  assert.equal(slow.aheadBytes, MB / 2n);
+  const fast = policyFor(6_250_000n, PRICE, 200_000n, MB); // 50 Mbit/s
+  assert.equal(fast.everyBytes, 520_833n);
+  assert.equal(fast.aheadBytes, 2_000_000n);
+});

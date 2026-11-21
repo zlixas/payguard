@@ -68,10 +68,19 @@ WireGuard key differs from these values (`packages/client/src/nodes.ts`; a test 
 | Price | 0.001 tUSD8 per MB (10⁶ bytes, both directions, WireGuard overhead included) |
 
 ```bash
-brew install wireguard-tools          # wg and wg-quick (with the bash 4+ that wg-quick needs)
 pnpm install
+pnpm payguard setup                    # once: the pinned wireproxy (sha256-checked) to ~/.payguard/bin
 pnpm payguard connect --node https://188-240-81-16.sslip.io --budget 0.2
 ```
+
+By default the client is an **app-level proxy**. It changes no routes, DNS or system settings and needs
+no sudo, so it coexists with other VPNs and local proxies:
+- SOCKS5 on `127.0.0.1:1080` and HTTP on `127.0.0.1:1081` (change with `--socks-port` / `--http-port`),
+  both behind a random per-session login;
+- only apps pointed at the proxy go through the node, and only their traffic is billed.
+
+`--full-tunnel` sends the whole Mac through the node with wg-quick instead
+(`brew install wireguard-tools`, needs sudo).
 
 ## Layout
 

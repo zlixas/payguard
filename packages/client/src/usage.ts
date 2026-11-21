@@ -1,5 +1,7 @@
 // How much to pay, and when. Pure functions; the connect loop feeds them counters.
-import { costOfBytes } from "@payguard/protocol";
+import { BYTES_PER_MB, costOfBytes } from "@payguard/protocol";
+
+const MB = BYTES_PER_MB;
 
 /** One `netstat -I utunN -b` reading: the tunnel's inner (unencrypted) traffic. */
 export type IfCounters = { ipkts: bigint; ibytes: bigint; opkts: bigint; obytes: bigint };
@@ -37,6 +39,25 @@ export type PayPolicy = {
   /** The node's credit, from /v1/info. */
   creditBytes: bigint;
 };
+
+/** Nodes that do not advertise a rate police at 10 Mbit/s. */
+export const DEFAULT_PEER_RATE = 1_250_000n;
+
+/**
+ * Receipt spacing and prepayment scaled to the node's per-peer rate, so that a receipt in flight
+ * never lets an honest client fall behind the node's meter. At 10 Mbit/s: every 0.25 MB, 0.5 MB
+ * ahead (DAEMON.md). At 50 Mbit/s: about every 0.52 MB, 2 MB ahead.
+ */
+export function policyFor(rateBytesPerSec: bigint, pricePerMB: bigint, deposit: bigint, creditBytes: bigint): PayPolicy {
+  const max = (a: bigint, b: bigint) => (a > b ? a : b);
+  return {
+    pricePerMB,
+    deposit,
+    creditBytes,
+    everyBytes: max(MB / 4n, rateBytesPerSec / 12n),
+    aheadBytes: max(MB / 2n, (rateBytesPerSec * 32n) / 100n),
+  };
+}
 
 export type PayState = {
   /** The latest receipt the node accepted. */

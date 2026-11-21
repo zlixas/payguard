@@ -1,6 +1,5 @@
 // Talking to a node: GET /v1/info and POST /v1/session over HTTPS, then /v1/receipt and /v1/goodbye
 // through the tunnel. Every answer is schema-checked, and checked against the pin before it is used.
-import { Resolver } from "node:dns/promises";
 import { type Hex, isAddressEqual } from "viem";
 import {
   type Deployment,
@@ -12,6 +11,7 @@ import {
   receiptResponse,
   sessionResponse,
 } from "@payguard/protocol";
+import { type Dispatcher, fetch } from "undici";
 import { type z } from "zod";
 import { type PinnedNode } from "./nodes.ts";
 
@@ -23,8 +23,9 @@ export class NodeError extends Error {
   }
 }
 
-async function call<T extends z.ZodType>(url: string, schema: T, body?: unknown, timeoutMs = 10_000): Promise<z.infer<T>> {
+async function call<T extends z.ZodType>(url: string, schema: T, body?: unknown, timeoutMs = 10_000, dispatcher?: Dispatcher): Promise<z.infer<T>> {
   const res = await fetch(url, {
+    dispatcher,
     method: body === undefined ? "GET" : "POST",
     headers: body === undefined ? {} : { "content-type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body, (_k, v) => (typeof v === "bigint" ? v.toString() : v)),
@@ -75,36 +76,11 @@ export function checkSession(s: SessionResponse, pin: PinnedNode, pricePerMB: bi
   return problems;
 }
 
-export function sendReceipt(receiptUrl: string, channelId: bigint, cumulativeAmount: bigint, signature: Hex) {
-  return call(receiptUrl, receiptResponse, { channelId, cumulativeAmount, signature }, 5_000);
+/** Receipts and goodbye go to 10.8.0.1, so they need the tunnel: `via` is the proxy, or OS routes. */
+export function sendReceipt(receiptUrl: string, channelId: bigint, cumulativeAmount: bigint, signature: Hex, via?: Dispatcher) {
+  return call(receiptUrl, receiptResponse, { channelId, cumulativeAmount, signature }, 5_000, via);
 }
 
-export function sayGoodbye(receiptUrl: string) {
-  return call(new URL("/v1/goodbye", receiptUrl).toString(), goodbyeResponse, {}, 5_000);
-}
-
-/**
- * Where traffic leaves, measured without DNS: Cloudflare's trace page on IP literals reports the
- * address it sees. DNS is checked separately, straight against the tunnel's resolver.
- */
-export async function exitCheck(dnsServer: string): Promise<{ ipv4: string | undefined; ipv6: string | undefined; dns: boolean }> {
-  const trace = async (url: string) => {
-    try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(6_000) });
-      return /^ip=(.+)$/m.exec(await res.text())?.[1]?.trim();
-    } catch {
-      return undefined;
-    }
-  };
-  const dns = async () => {
-    const resolver = new Resolver({ timeout: 4_000, tries: 1 });
-    resolver.setServers([dnsServer]);
-    try {
-      return (await resolver.resolve4("example.com")).length > 0;
-    } catch {
-      return false;
-    }
-  };
-  const [ipv4, ipv6, dnsOk] = await Promise.all([trace("https://1.1.1.1/cdn-cgi/trace"), trace("https://[2606:4700:4700::1111]/cdn-cgi/trace"), dns()]);
-  return { ipv4, ipv6, dns: dnsOk };
+export function sayGoodbye(receiptUrl: string, via?: Dispatcher) {
+  return call(new URL("/v1/goodbye", receiptUrl).toString(), goodbyeResponse, {}, 5_000, via);
 }
