@@ -70,12 +70,12 @@ test("the budget ends before a receipt for the whole deposit", () => {
 
 /**
  * The client policy against the daemon's own meter (assess() from packages/daemon). Traffic runs at
- * `rate` per 100 ms; the node ticks every 2 s; receipts and their responses take `lagMs`. The client's
+ * `rate` per 100 ms; the node ticks every `tickMs`; receipts and their responses take `lagMs`. The client's
  * own count is the node's true count × `localFactor` (> 1: our upper bound runs high).
  */
-function simulate({ rate = 125_000n, lagMs = 300, localFactor = 1.0, seconds = 120 }) {
-  const terms = { pricePerMB: PRICE, creditBytes: MB, deposit: 10n ** 12n, graceMs: 2000 };
-  const p = { ...policy, deposit: 10n ** 12n };
+function simulate({ rate = 125_000n, lagMs = 300, localFactor = 1.0, seconds = 120, tickMs = 2000, live = false, pay = policy }) {
+  const terms = { pricePerMB: PRICE, creditBytes: MB, deposit: 10n ** 12n, graceMs: tickMs };
+  const p = { ...pay, deposit: 10n ** 12n };
   let meter = freshMeter();
   let trueBytes = 0n;
   let state: PayState = initialPayState;
@@ -89,10 +89,12 @@ function simulate({ rate = 125_000n, lagMs = 300, localFactor = 1.0, seconds = 1
     while (inFlight.length && inFlight[0]!.atMs <= now) {
       const r = inFlight.shift()!;
       if (r.amount > nodePaid) nodePaid = r.amount;
-      // The response reports the node's bill as of its last tick.
-      state = { signedAmount: nodePaid, signedAtBytes: r.usedAtSign, nodeBilledBytes: meter.billedBytes, usedAtNodeReport: local };
+      // The response reports the node's bill as of its last tick, or (live) from counters read for
+      // the response, which the daemon allows to be up to 250 ms old.
+      const reported = live ? (trueBytes > 2n * rate ? trueBytes - 2n * rate : 0n) : meter.billedBytes;
+      state = { signedAmount: nodePaid, signedAtBytes: r.usedAtSign, nodeBilledBytes: reported, usedAtNodeReport: local };
     }
-    if (now % 2000 === 0) {
+    if (now % tickMs === 0) {
       meter = advance(meter, { rx: trueBytes, tx: 0n });
       const a = assess(meter, nodePaid, terms, now);
       meter = a.state;
@@ -141,4 +143,23 @@ test("receipt spacing and prepayment scale with the node's per-peer rate", async
   const fast = policyFor(6_250_000n, PRICE, 200_000n, MB); // 50 Mbit/s
   assert.equal(fast.everyBytes, 520_833n);
   assert.equal(fast.aheadBytes, 2_000_000n);
+});
+
+test("50 Mbit/s, 1 s meter, live billing: an honest client is never cut off, and pays about what the node saw", async () => {
+  const { policyFor } = await import("../src/usage.ts");
+  const fast = { rate: 625_000n, tickMs: 1000, live: true, pay: policyFor(6_250_000n, PRICE, 10n ** 12n, MB) };
+  for (const lagMs of [0, 100, 200, 300]) {
+    for (const localFactor of [1.0, 1.03]) {
+      assert.equal(simulate({ ...fast, lagMs, localFactor }).cut, false, `lag ${lagMs} ms, local ×${localFactor}`);
+    }
+  }
+  const { cut, paidBytes, nodeBytes } = simulate({ ...fast, localFactor: 1.2 });
+  assert.equal(cut, false);
+  assert.ok(paidBytes <= nodeBytes + MB + 2n * MB + 3n * MB, `paid for ${paidBytes}, node billed ${nodeBytes}`);
+});
+
+test("50 Mbit/s without live billing: a tick-old bill gets an honest client cut off (why the daemon reports live)", async () => {
+  const { policyFor } = await import("../src/usage.ts");
+  const stale = { rate: 625_000n, tickMs: 1000, live: false, pay: policyFor(6_250_000n, PRICE, 10n ** 12n, MB), lagMs: 300 };
+  assert.equal(simulate(stale).cut, true);
 });

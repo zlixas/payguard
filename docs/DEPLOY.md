@@ -1,6 +1,7 @@
 # Deploying a PayGuard node
 
-The installer, [`deploy/install.sh`](../deploy/install.sh), sets up a Debian 12 server as a PayGuard VPN node in one run. It is safe to re-run; to upgrade, repeat steps 1 and 3.
+The installer, [`deploy/install.sh`](../deploy/install.sh), sets up a Debian 12 server as a PayGuard VPN node in one run. It is safe to re-run; to upgrade, repeat steps 1 and 3. On an upgrade, `cli.ts migrate-config` adds fields that newer
+versions need to the existing `daemon.json` and prints what it changed; everything else in the config is kept.
 
 What the installer does:
 - installs the packages (`wireguard-tools`, `nftables`, `caddy`, unattended upgrades);
@@ -13,7 +14,7 @@ What the installer does:
 
 The firewall:
 - leaves only 22/tcp, 443/tcp and 51820/udp open;
-- polices each peer to 10 Mbit/s;
+- polices each peer at `peerRateBytesPerSec` from `daemon.json` (50 Mbit/s);
 - blocks SMTP and private and metadata ranges, and blocks traffic between peers.
 
 ## Before the first install

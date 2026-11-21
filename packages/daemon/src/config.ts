@@ -34,6 +34,8 @@ export const configSchema = z.strictObject({
   pricePerMB: uintString.refine((v) => v > 0n, "must be positive"),
   creditBytes: uintString,
   meterIntervalSec: z.int().positive(),
+  /** Per-peer rate the firewall polices at (bytes/s, each direction). install.sh renders it into nftables. */
+  peerRateBytesPerSec: uintString.refine((v) => v >= 125_000n, "at least 1 Mbit/s"),
 
   closeMarginSec: z.int().positive(),
   minSessionSec: z.int().nonnegative(),
@@ -61,6 +63,28 @@ export const configSchema = z.strictObject({
 });
 
 export type DaemonConfig = z.infer<typeof configSchema>;
+
+/**
+ * Upgrades a config written by an older installer, in place of silently defaulting missing fields.
+ * Returns the upgraded object and what changed; an up-to-date config comes back unchanged.
+ *
+ * 1. peerRateBytesPerSec appears (50 Mbit/s = 6 250 000 bytes/s). With 5× the rate, the default
+ *    metering interval drops from 2 s to 1 s, which keeps the provider's worst case per channel at
+ *    13.5 MB instead of 26 MB (DAEMON.md: Metering and credit).
+ */
+export function migrateConfig(raw: Record<string, unknown>): { config: Record<string, unknown>; changes: string[] } {
+  const config = { ...raw };
+  const changes: string[] = [];
+  if (config.peerRateBytesPerSec === undefined) {
+    config.peerRateBytesPerSec = "6250000";
+    changes.push("peerRateBytesPerSec: (none) -> 6250000 (50 Mbit/s)");
+    if (config.meterIntervalSec === 2) {
+      config.meterIntervalSec = 1;
+      changes.push("meterIntervalSec: 2 -> 1");
+    }
+  }
+  return { config, changes };
+}
 
 export function loadConfig(path: string): DaemonConfig {
   const parsed = configSchema.safeParse(JSON.parse(readFileSync(path, "utf8")));

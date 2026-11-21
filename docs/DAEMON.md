@@ -106,6 +106,7 @@ POST http://10.8.0.1:7001/v1/receipt
   - `cumulativeAmount ≤ deposit`.
 - **Write before acknowledging.** The receipt is committed to SQLite and fsync'd, then mirrored to the backup file. Only after that does the daemon reply and extend the credit.
 - Response: `{ acceptedAmount, billedBytes, owedAmount, creditLeftBytes }`. The client can compare it with its own count.
+- **Live billing.** `billedBytes` is computed from a `wg show` reading at most 250 ms old, taken for the response, not from the last metering tick. The client caps its payments by this figure (§3), and at 50 Mbit/s a tick-old figure would lag by megabytes and get honest clients cut off; a simulation in `packages/client/test/usage.test.ts` shows both cases. Every peer add or remove drops the cached reading, so counters from before a re-add are never billed twice.
 - A receipt equal to `deposit` triggers an immediate close (see §5).
 
 ```
@@ -118,7 +119,9 @@ so the user gets the unused deposit back within minutes. Like receipts, only the
 
 ## 3. Metering and credit
 
-- **Source.** Every **N = 2 s** the daemon reads `wg show wg0 transfer`, which gives rx and tx bytes per peer. **Both directions are billed.**
+- **Source.** Every **N = 1 s** (`meterIntervalSec`) the daemon reads `wg show wg0 transfer`, which gives rx and tx bytes per peer. **Both directions are billed.**
+- **Rate.** Each peer is policed at **50 Mbit/s** (`peerRateBytesPerSec` = 6 250 000 bytes/s) in each direction. The daemon advertises it in `/v1/info`, and the client scales its receipt spacing and prepayment to it.
+- **Provider's worst case per channel** = credit + rate × (N + one interval of grace) = 1 MB + 6.25 MB/s × 2 s = **13.5 MB** (0.0135 tUSD8 at the default price). With the earlier 2 s interval it would be 26 MB; at 10 Mbit/s and 2 s it was 6 MB. Simulated in `packages/daemon/test/meter.test.ts`.
 - **What is counted.** The counter is WireGuard's view of **encrypted** traffic, so WireGuard's own overhead is billed too:
   - the 16-byte data header and 16-byte auth tag per packet,
   - padding of each packet to a multiple of 16 bytes,
@@ -133,17 +136,22 @@ so the user gets the unused deposit back within minutes. Like receipts, only the
   - **Client payment policy.** The credit must cover the client's receipt interval plus the traffic
     that flows while a receipt is in transit. Paying *after* use every 0.5 MB fails at full speed once
     latency passes ~0.4 s, because 0.5 MB + 1.25 MB/s × latency > 1 MB, and an honest client gets cut off.
-    The reference client therefore stays **0.5 MB paid ahead and re-signs every 0.25 MB** of its own use.
-    Each receipt covers the smaller of:
-    - its own count + 0.5 MB, and
-    - the node's last reported bill + what the client has used since that report + the credit + 0.5 MB.
+    The reference client therefore stays paid ahead and re-signs often, both scaled to the node's rate:
+    at 10 Mbit/s **0.5 MB ahead, a receipt every 0.25 MB**; at 50 Mbit/s **2 MB ahead, a receipt every
+    ~0.52 MB** (`policyFor` in `packages/client/src/usage.ts`). Each receipt covers the smaller of:
+    - its own count + the prepayment, and
+    - the node's last reported bill + what the client has used since that report + the credit + the prepayment.
 
     The second bound keeps payments tied to what the node actually measured: a client whose own count
     runs high, or starts high, still pays only about the node's figure. The "used since that report"
-    term is needed because the node's figure lags by up to one metering interval (2.5 MB at full speed).
+    term covers the traffic between the node's reading and the client's next receipt.
     Capping at "node bill + credit" alone gets an honest client cut off at 10 Mbit/s; a mutation test
-    in `packages/client/test/usage.test.ts` shows it. The client counts from its first reading after
-    `wg-quick up`: macOS reuses utun interfaces without always resetting their counters.
+    in `packages/client/test/usage.test.ts` shows it.
+  - **What the client counts.** In the default app-level proxy mode, wireproxy's `/metrics` gives the
+    exact encrypted rx/tx bytes, the same quantity the node bills. In `--full-tunnel` mode, macOS only
+    exposes the inner traffic of the utun interface, so the client adds an upper bound for WireGuard's
+    overhead, and counts from its first reading after `wg-quick up`, because macOS reuses utun
+    interfaces without always resetting their counters.
 - **Counter resets.** The WG counters restart from 0 when the interface restarts or a peer is re-added. The daemon stores the last raw reading per peer and a running `billedBytes` total. A reading lower than the previous one is treated as a reset; the total is never decreased.
 - **Deposit cap.** When `billedBytes` approaches `deposit / pricePerByte`, the credit shrinks so the owed amount can never exceed the deposit.
 
@@ -164,7 +172,8 @@ so the user gets the unused deposit back within minutes. Like receipts, only the
       "directions": "rx+tx",
       "counted": "<BILLING_DESCRIPTION from @payguard/protocol>",
       "creditBytes": "1000000",
-      "meterIntervalSec": 2
+      "meterIntervalSec": 1,
+      "peerRateBytesPerSec": "6250000"
     },
     "minRemainingSec": 1800,
     "closeMarginSec": 900
@@ -227,7 +236,7 @@ The rules live in nftables and are installed once. The daemon never touches them
   - the server's own services, other than the receipt endpoint;
   - **peer-to-peer** traffic: `wg0 → wg0` forwarding is dropped.
 - **Rate limits:**
-  - **10 Mbit/s per peer** in each direction, policed by nftables per tunnel address (a dynamic set with `limit rate over 1250 kbytes/second`); excess packets are dropped and TCP slows down;
+  - **50 Mbit/s per peer** in each direction (`peerRateBytesPerSec` from `daemon.json`, rendered into the rules by `install.sh`), policed by nftables per tunnel address (a dynamic set with `limit rate over 6250 kbytes/second`); excess packets are dropped and TCP slows down;
   - a connection-count limit per peer (`ct count`);
   - a global cap on the number of concurrent peers (config).
 - **API protection:**

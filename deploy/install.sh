@@ -51,7 +51,8 @@ die() { printf '\nerror: %s\n' "$*" >&2; exit 1; }
 render() {
   local tmp
   tmp="$(mktemp)"
-  sed -e "s|@WAN_IF@|${WAN_IF}|g" -e "s|@WG_PORT@|${WG_PORT}|g" -e "s|@HOST@|${HOST}|g" "$1" > "$tmp"
+  sed -e "s|@WAN_IF@|${WAN_IF}|g" -e "s|@WG_PORT@|${WG_PORT}|g" -e "s|@HOST@|${HOST}|g" \
+    -e "s|@PEER_KBYTES@|${PEER_KBYTES}|g" -e "s|@PEER_BURST_KBYTES@|${PEER_BURST_KBYTES}|g" "$1" > "$tmp"
   install -m "$3" "$tmp" "$2"
   rm -f "$tmp"
 }
@@ -158,9 +159,17 @@ if [[ ! -f "$ETC/daemon.json" ]]; then
     fs.writeFileSync(dest, JSON.stringify(c, null, 2) + "\n");
   ' "$APP/packages/daemon/config.example.json" "$SWEEP_TO" "$PUBLIC_IP:$WG_PORT" "$ETC/daemon.json"
 fi
+# Configs from an older installer get the new fields (and nothing else changes).
+node "$APP/packages/daemon/src/cli.ts" migrate-config "$ETC/daemon.json"
 chown root:payguard "$ETC/daemon.json"
 chmod 0640 "$ETC/daemon.json"
 node "$APP/packages/daemon/src/cli.ts" check-config "$ETC/daemon.json"
+
+# The firewall polices each peer at the rate the daemon advertises in /v1/info.
+PEER_RATE="$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).peerRateBytesPerSec)' "$ETC/daemon.json")"
+[[ "$PEER_RATE" =~ ^[0-9]+$ ]] || die "peerRateBytesPerSec in $ETC/daemon.json is not a number"
+PEER_KBYTES=$((PEER_RATE / 1000))
+PEER_BURST_KBYTES=$((PEER_KBYTES / 6 > 256 ? PEER_KBYTES / 6 : 256))
 
 # ---------------------------------------------------------------- WireGuard
 

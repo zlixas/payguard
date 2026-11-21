@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { loadConfig } from "../src/config.ts";
+import { loadConfig, migrateConfig } from "../src/config.ts";
 
 const example = fileURLToPath(new URL("../config.example.json", import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), "payguard-config-"));
@@ -29,4 +29,21 @@ test("unknown fields, missing fields and a zero price are rejected", async () =>
   assert.throws(() => loadConfig(write(missing)), /sweepTo/);
   assert.throws(() => loadConfig(write({ ...base, pricePerMB: "0" })), /positive/);
   assert.throws(() => loadConfig(write({ ...base, logChunkBlocks: 5000 })), /logChunkBlocks/);
+});
+
+test("migrateConfig upgrades a config from the first installer, and only once", async () => {
+  const current = JSON.parse((await import("node:fs")).readFileSync(example, "utf8"));
+  const { peerRateBytesPerSec: _, ...old } = { ...current, meterIntervalSec: 2 };
+  const first = migrateConfig(old);
+  assert.equal(first.config.peerRateBytesPerSec, "6250000");
+  assert.equal(first.config.meterIntervalSec, 1);
+  assert.equal(first.changes.length, 2);
+  const p = join(dir, "migrated.json");
+  writeFileSync(p, JSON.stringify(first.config));
+  assert.equal(loadConfig(p).peerRateBytesPerSec, 6_250_000n, "the result is a valid config");
+  assert.deepEqual(migrateConfig(first.config).changes, [], "a second run changes nothing");
+
+  // An operator who chose another interval keeps it.
+  const custom = migrateConfig({ ...old, meterIntervalSec: 3 });
+  assert.equal(custom.config.meterIntervalSec, 3);
 });

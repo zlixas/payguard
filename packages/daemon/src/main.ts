@@ -35,6 +35,7 @@ async function main(): Promise<void> {
       pricePerMB: config.pricePerMB,
       creditBytes: config.creditBytes,
       meterIntervalSec: config.meterIntervalSec,
+      peerRateBytesPerSec: config.peerRateBytesPerSec,
       timing: {
         closeMarginSec: config.closeMarginSec,
         minSessionSec: config.minSessionSec,

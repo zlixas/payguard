@@ -59,7 +59,7 @@ test("connect flow: permit-only open, pinned handshake, pay, goodbye, immediate 
   const store = Store.open(join(dir, "daemon.db"), ctx, join(dir, "receipts"));
   const service = new Service({
     config: {
-      token, deployBlock: 0n, confirmations: 0, logChunkBlocks: 1000, pricePerMB: 1000n, creditBytes: 1_000_000n, meterIntervalSec: 2,
+      token, deployBlock: 0n, confirmations: 0, logChunkBlocks: 1000, pricePerMB: 1000n, creditBytes: 1_000_000n, meterIntervalSec: 2, peerRateBytesPerSec: 6_250_000n,
       timing: { closeMarginSec: 900, minSessionSec: 900, clockToleranceSec: 60 }, alarmBeforeExpirySec: 300, replaceAfterSec: 60,
       maxPeers: 10, wgEndpoint: "127.0.0.1:51820", receiptUrl: "http://10.8.0.1:7001/v1/receipt", sweepTo: cold, sweepThreshold: 10n ** 12n, lowGasWarnWei: 0n,
     },

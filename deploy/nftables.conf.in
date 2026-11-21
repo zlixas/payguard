@@ -7,7 +7,8 @@ define WG = "wg0"
 define WG_SERVER = 10.8.0.1
 
 table inet filter {
-	# Per-peer policing at 10 Mbit/s (1250 kbytes/s) in each direction, keyed by tunnel address.
+	# Per-peer policing at peerRateBytesPerSec from daemon.json (@PEER_KBYTES@ kbytes/s) in each direction,
+	# keyed by tunnel address.
 	set wg_up {
 		type ipv4_addr
 		size 65535
@@ -49,8 +50,8 @@ table inet filter {
 		type filter hook forward priority filter; policy drop;
 		ct state invalid drop
 
-		iifname $WG update @wg_up { ip saddr limit rate over 1250 kbytes/second burst 256 kbytes } drop
-		oifname $WG update @wg_down { ip daddr limit rate over 1250 kbytes/second burst 256 kbytes } drop
+		iifname $WG update @wg_up { ip saddr limit rate over @PEER_KBYTES@ kbytes/second burst @PEER_BURST_KBYTES@ kbytes } drop
+		oifname $WG update @wg_down { ip daddr limit rate over @PEER_KBYTES@ kbytes/second burst @PEER_BURST_KBYTES@ kbytes } drop
 
 		# Avoid PMTU black holes through the 1420-byte tunnel.
 		tcp flags syn / syn,rst tcp option maxseg size set rt mtu

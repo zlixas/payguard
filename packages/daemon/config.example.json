@@ -16,7 +16,8 @@
 
   "pricePerMB": "1000",
   "creditBytes": "1000000",
-  "meterIntervalSec": 2,
+  "meterIntervalSec": 1,
+  "peerRateBytesPerSec": "6250000",
 
   "closeMarginSec": 900,
   "minSessionSec": 900,

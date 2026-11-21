@@ -27,6 +27,7 @@ import {
   costOfBytes,
   errorResponse,
   infoResponse,
+  sessionRequest,
   sessionResponse,
   signReceipt,
   signSession,
@@ -104,6 +105,7 @@ function makeService(wg: FakeWireGuard) {
       pricePerMB: PRICE,
       creditBytes: MB,
       meterIntervalSec: 2,
+      peerRateBytesPerSec: 6_250_000n,
       timing: { closeMarginSec: 900, minSessionSec: 900, clockToleranceSec: 60 },
       alarmBeforeExpirySec: 300,
       replaceAfterSec: 60,
@@ -207,6 +209,24 @@ test("a channel's life through the daemon: admit, meter, cut off, pay, restart, 
   await service.start();
   assert.equal(store.getReceipt(channelId)?.amount, 5000n, "the latest receipt survived the restart");
   assert.ok(wg.table.has(KEY_A), "the peer was kept");
+
+  // Receipt responses bill as of now, not as of the last metering tick.
+  wg.use(KEY_A, MB);
+  nowMs += 1000;
+  const live = await service.receipt("10.8.0.2", { channelId, cumulativeAmount: 5000n, signature: (await receiptBody(5000n)).signature });
+  assert.equal(live.billedBytes, (4n * MB).toString(), "the 1 MB used since the last tick is already billed");
+  assert.equal(service.info().billing.peerRateBytesPerSec, "6250000");
+
+  // wg0 restarted behind the daemon's back: the peer and its counters are gone. Reconnecting re-adds
+  // it with counters at zero; a receipt right after must not bill the old counters a second time.
+  nowMs += 1000;
+  await service.meterTick(); // also leaves a fresh counter reading in the daemon's cache
+  const billedBefore = store.getMeter(channelId)!.billedBytes;
+  wg.table.delete(KEY_A);
+  await service.session(sessionRequest.parse(await sessionBody(KEY_A)));
+  assert.ok(wg.table.has(KEY_A), "the peer is back");
+  const after = await service.receipt("10.8.0.2", { channelId, cumulativeAmount: 5000n, signature: (await receiptBody(5000n)).signature });
+  assert.equal(after.billedBytes, billedBefore.toString(), "nothing billed twice after the re-add");
 
   // Nothing to settle yet
   await service.settle();

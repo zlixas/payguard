@@ -66,17 +66,17 @@ test("credit shrinks near the deposit, and going past it cuts off without grace"
   assert.equal(account(past, terms.deposit, terms).owedAmount, terms.deposit, "owed is capped at the deposit");
 });
 
-type ClientPolicy = { everyBytes: bigint; aheadBytes: bigint; lagMs: number; stopPayingAtMs?: number };
+type ClientPolicy = { everyBytes: bigint; aheadBytes: bigint; lagMs: number; stopPayingAtMs?: number; bytesPerStep?: bigint; tickMs?: number };
 
 /**
- * Runs a 10 Mbit/s peer in 100 ms steps against the daemon's 2 s meter. Every `everyBytes` of its own
+ * Runs a peer (default 10 Mbit/s) in 100 ms steps against the daemon's meter (default every 2 s). Every `everyBytes` of its own
  * traffic, the client signs a receipt for its traffic + `aheadBytes`; the receipt reaches the daemon
  * `lagMs` later. From `stopPayingAtMs` on it signs nothing. Returns when (if ever) it was cut off and
  * the unpaid bytes at that moment.
  */
-function simulate({ everyBytes, aheadBytes, lagMs, stopPayingAtMs = Infinity }: ClientPolicy) {
+function simulate({ everyBytes, aheadBytes, lagMs, stopPayingAtMs = Infinity, bytesPerStep = 125_000n, tickMs = TICK_MS }: ClientPolicy) {
   const STEP_MS = 100;
-  const BYTES_PER_STEP = 125_000n; // 10 Mbit/s = 1.25 MB/s
+  const BYTES_PER_STEP = bytesPerStep; // 125 000 per 100 ms = 10 Mbit/s
   let meter = freshMeter();
   let traffic = 0n;
   let signedAt = -everyBytes; // traffic when the client last signed
@@ -89,9 +89,9 @@ function simulate({ everyBytes, aheadBytes, lagMs, stopPayingAtMs = Infinity }: 
       inFlight.push({ atMs: now + lagMs, amount: costOfBytes(traffic + aheadBytes, PRICE) });
     }
     while (inFlight.length && inFlight[0]!.atMs <= now) paid = inFlight.shift()!.amount;
-    if (now % TICK_MS === 0) {
+    if (now % tickMs === 0) {
       meter = advance(meter, { rx: traffic / 2n, tx: traffic - traffic / 2n });
-      const r = assess(meter, paid, { ...terms, deposit: 10n ** 12n }, now);
+      const r = assess(meter, paid, { ...terms, deposit: 10n ** 12n, graceMs: tickMs }, now);
       meter = r.state;
       if (r.verdict.kind === "cut_off") return { cutAtMs: now, unpaidBytes: meter.billedBytes - bytesPaidFor(paid, PRICE) };
     }
@@ -120,5 +120,24 @@ test("a client that stops paying is cut off with at most 6 MB unpaid (DAEMON.md:
       assert.notEqual(cutAtMs, null, `stop at ${stopPayingAtMs}`);
       assert.ok(unpaidBytes <= bound, `stop at ${stopPayingAtMs}: ${unpaidBytes} unpaid > ${bound}`);
     }
+  }
+});
+
+// 50 Mbit/s with a 1 s metering interval (DAEMON.md: the live node since the 50 Mbit/s upgrade).
+const FAST = { bytesPerStep: 625_000n, tickMs: 1000 }; // 6.25 MB/s
+/** packages/client policyFor(6 250 000): a receipt every ~0.52 MB, 2 MB ahead. */
+const payAheadFast = { everyBytes: 520_833n, aheadBytes: 2_000_000n };
+
+test("50 Mbit/s, 1 s meter: the rate-scaled client policy is never cut off at up to 300 ms latency", () => {
+  for (const lagMs of [0, 100, 200, 300]) assert.equal(simulate({ ...payAheadFast, ...FAST, lagMs }).cutAtMs, null, `lag ${lagMs}`);
+  assert.notEqual(simulate({ ...payAhead, ...FAST, lagMs: 300 }).cutAtMs, null, "the 10 Mbit/s spacing would get cut off at 50");
+});
+
+test("50 Mbit/s, 1 s meter: a client that stops paying is cut off with at most 13.5 MB unpaid", () => {
+  const bound = MB + 6_250_000n * 2n; // 1 MB + 6.25 MB/s × (1 s + 1 s grace)
+  for (const stopPayingAtMs of [5_000, 5_100, 7_300, 9_900, 30_000]) {
+    const { cutAtMs, unpaidBytes } = simulate({ ...payAheadFast, ...FAST, lagMs: 200, stopPayingAtMs });
+    assert.notEqual(cutAtMs, null, `stop at ${stopPayingAtMs}`);
+    assert.ok(unpaidBytes <= bound, `stop at ${stopPayingAtMs}: ${unpaidBytes} unpaid > ${bound}`);
   }
 });

@@ -22,7 +22,7 @@ import {
 } from "@payguard/protocol";
 import { type ChainPort, type VaultEvent } from "./chain.ts";
 import { type Logger } from "./log.ts";
-import { type CreditTerms, type MeterState, account, advance, assess, freshMeter, rebaseline } from "./meter.ts";
+import { type Counters, type CreditTerms, type MeterState, account, advance, assess, freshMeter, rebaseline } from "./meter.ts";
 import { type Timing, allocateTunnelIp, canAdmit, closeDue, decideBinding, isFresh } from "./policy.ts";
 import { checkReceipt } from "./receipts.ts";
 import { type ChannelRecord, type SessionRecord, Store } from "./store.ts";
@@ -36,6 +36,7 @@ export type ServiceConfig = {
   pricePerMB: bigint;
   creditBytes: bigint;
   meterIntervalSec: number;
+  peerRateBytesPerSec: bigint;
   timing: Timing;
   alarmBeforeExpirySec: number;
   replaceAfterSec: number;
@@ -57,6 +58,9 @@ export type ServiceDeps = {
   /** Wall clock in milliseconds. */
   clock?: () => number;
 };
+
+/** How stale the counters behind a receipt response may be. */
+const LIVE_BILLING_MAX_AGE_MS = 250;
 
 const HTTP_STATUS: Record<ErrorCode, number> = {
   bad_request: 400,
@@ -105,6 +109,7 @@ export class Service {
   /** One-off log lines already written, so loops do not repeat them every few seconds. */
   private readonly noted = new Set<string>();
   private sweepTx: Hex | undefined;
+  private transferCache: { atMs: number; data: Promise<Map<string, Counters>> } | undefined;
   private lastGasWarnMs = 0;
 
   constructor(deps: ServiceDeps) {
@@ -166,7 +171,7 @@ export class Service {
     const wanted = new Map(this.store.sessionsIn("active").map((s) => [bytes32ToWgKey(s.wgKey), s]));
     for (const key of present) {
       if (!wanted.has(key)) {
-        await this.wg.removePeer(key);
+        await this.removePeer(key);
         this.log.warn("removed a peer with no active session", { key });
       }
     }
@@ -176,7 +181,7 @@ export class Service {
   }
 
   private async readdPeer(key: string, s: SessionRecord): Promise<void> {
-    await this.wg.addPeer(key, s.tunnelIp);
+    await this.addPeer(key, s.tunnelIp);
     this.store.saveMeters(new Map([[s.channelId, rebaseline(this.store.getMeter(s.channelId) ?? freshMeter())]]));
     this.log.warn("re-added a missing peer", { channelId: s.channelId });
   }
@@ -196,6 +201,7 @@ export class Service {
         counted: BILLING_DESCRIPTION,
         creditBytes: this.cfg.creditBytes.toString(),
         meterIntervalSec: this.cfg.meterIntervalSec,
+        peerRateBytesPerSec: this.cfg.peerRateBytesPerSec.toString(),
       },
       minRemainingSec: this.cfg.timing.closeMarginSec + this.cfg.timing.minSessionSec,
       closeMarginSec: this.cfg.timing.closeMarginSec,
@@ -240,7 +246,7 @@ export class Service {
         if (tunnelIp === null) throw new ServiceError("capacity", "no tunnel address left");
         session = { channelId: channel.id, wgKey, tunnelIp, pricePerMB: this.cfg.pricePerMB, state: "active", createdAtMs: this.clock() };
         this.store.createSession(session, freshMeter());
-        await this.wg.addPeer(key, tunnelIp);
+        await this.addPeer(key, tunnelIp);
         this.log.info("session started", { channelId: channel.id, tunnelIp });
       } else {
         session = existing!;
@@ -254,7 +260,7 @@ export class Service {
           session = { ...session, state: "active" };
         }
         if (!(await this.wg.peers()).has(key)) {
-          await this.wg.addPeer(key, session.tunnelIp);
+          await this.addPeer(key, session.tunnelIp);
           const meter = this.store.getMeter(channel.id) ?? freshMeter();
           this.store.saveMeters(new Map([[channel.id, { ...rebaseline(meter), graceStartedAtMs: null }]]));
         }
@@ -299,7 +305,14 @@ export class Service {
       const channel = this.store.getChannel(session.channelId);
       if (!channel || channel.status !== "open") throw new ServiceError("unknown_channel", "channel is not open");
       const held = await this.takeReceipt(channel, req);
-      const meter = this.store.getMeter(channel.id) ?? freshMeter();
+      // Bill as of now, not as of the last metering tick: at 50 Mbit/s a tick-old figure lags by
+      // megabytes, and the client caps its payments by what we report (DAEMON.md: Receipts).
+      let meter = this.store.getMeter(channel.id) ?? freshMeter();
+      const reading = (await this.transfer(LIVE_BILLING_MAX_AGE_MS)).get(bytes32ToWgKey(session.wgKey));
+      if (reading) {
+        meter = advance(meter, reading);
+        this.store.saveMeters(new Map([[channel.id, meter]]));
+      }
       const a = account(meter, held, this.terms(session, channel));
       return {
         acceptedAmount: held.toString(),
@@ -320,7 +333,7 @@ export class Service {
     const session = this.store.liveSessionByIp(sourceIp);
     if (!session || session.state !== "active") throw new ServiceError("wrong_channel", "no active session for this tunnel address");
     return this.lock.run(session.channelId.toString(), async () => {
-      await this.wg.removePeer(bytes32ToWgKey(session.wgKey));
+      await this.removePeer(bytes32ToWgKey(session.wgKey));
       this.store.setSessionState(session.channelId, "ended");
       const held = this.store.getReceipt(session.channelId)?.amount ?? 0n;
       if (held > 0n) this.closeRequested.add(session.channelId);
@@ -345,7 +358,7 @@ export class Service {
 
   async meterTick(): Promise<void> {
     const nowMs = this.clock();
-    const transfer = await this.wg.transfer();
+    const transfer = await this.transfer(0);
     const updated = new Map<bigint, MeterState>();
     const cut: Array<{ session: SessionRecord; reason: string }> = [];
 
@@ -366,11 +379,37 @@ export class Service {
     this.store.saveMeters(updated);
 
     for (const { session, reason } of cut) {
-      await this.wg.removePeer(bytes32ToWgKey(session.wgKey));
+      await this.removePeer(bytes32ToWgKey(session.wgKey));
       this.store.setSessionState(session.channelId, "cut_off");
       if (reason === "deposit_exhausted") this.closeRequested.add(session.channelId);
       this.log.warn("peer cut off", { channelId: session.channelId, reason, billedBytes: updated.get(session.channelId)?.billedBytes });
     }
+  }
+
+  // Every peer change goes through these two, so a cached counter reading from before the change
+  // (when WireGuard's counters for that key were different) is never billed against the new state.
+  private async addPeer(key: string, tunnelIp: string): Promise<void> {
+    this.transferCache = undefined;
+    await this.wg.addPeer(key, tunnelIp);
+    this.transferCache = undefined;
+  }
+
+  private async removePeer(key: string): Promise<void> {
+    this.transferCache = undefined;
+    await this.wg.removePeer(key);
+    this.transferCache = undefined;
+  }
+
+  /** wg0's counters at most `maxAgeMs` old; concurrent callers share one `wg show`. */
+  private transfer(maxAgeMs: number): Promise<Map<string, Counters>> {
+    const now = this.clock();
+    if (this.transferCache && now - this.transferCache.atMs <= maxAgeMs) return this.transferCache.data;
+    const data = this.wg.transfer();
+    this.transferCache = { atMs: now, data };
+    data.catch(() => {
+      if (this.transferCache?.data === data) this.transferCache = undefined;
+    });
+    return data;
   }
 
   private terms(session: SessionRecord, channel: ChannelRecord): CreditTerms {
@@ -407,7 +446,7 @@ export class Service {
     const channel = this.store.getChannel(e.channelId);
     if (!channel || channel.status !== "open") return;
     const session = this.store.getSession(e.channelId);
-    if (session && session.state === "active") await this.wg.removePeer(bytes32ToWgKey(session.wgKey));
+    if (session && session.state === "active") await this.removePeer(bytes32ToWgKey(session.wgKey));
     this.store.finishChannel(e.channelId, e.kind);
     this.closeRequested.delete(e.channelId);
     const close = this.store.getClose(e.channelId);
@@ -444,7 +483,7 @@ export class Service {
 
     const session = this.store.getSession(channel.id);
     if (session && session.state !== "ended") {
-      if (session.state === "active") await this.wg.removePeer(bytes32ToWgKey(session.wgKey));
+      if (session.state === "active") await this.removePeer(bytes32ToWgKey(session.wgKey));
       this.store.setSessionState(channel.id, "ended");
       this.log.info("service stopped for settlement", { channelId: channel.id });
     }
