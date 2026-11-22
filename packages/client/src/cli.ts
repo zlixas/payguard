@@ -5,9 +5,12 @@
 //   payguard connect --node https://188-240-81-16.sslip.io --budget 0.2
 //                                        app-level proxy on 127.0.0.1:1080 (SOCKS5) and :1081 (HTTP)
 //   payguard connect ... --full-tunnel   the whole machine through wg-quick (needs sudo)
+//   payguard run --node <url> --budget 0.01 -- <command> [args...]
+//                                        one budgeted process through the proxy; SIGTERM when the budget is used
 //   payguard status <channelId>
 //   payguard refund <channelId>          after expiry, if the node never closed
 //   payguard down                        remove a full tunnel left behind by a crash
+import { type ChildProcess } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -28,6 +31,7 @@ import { checkInfo, checkSession, getInfo, openSession, sayGoodbye } from "./nod
 import { type PinnedNode, findPinnedNode } from "./nodes.ts";
 import { UserVault } from "./onchain.ts";
 import { type PayLoopResult, payLoop } from "./payloop.ts";
+import { StatusServer, describeExit, startChild, stopChild } from "./run.ts";
 import { confirm, mb, promptHidden, tusd8 } from "./terminal.ts";
 import { type Tunnel } from "./tunnel.ts";
 import { FullTunnel } from "./tunnel-full.ts";
@@ -249,6 +253,62 @@ async function connect(opts: ConnectOptions) {
   await finish(c, result);
 }
 
+// ---------------------------------------------------------------- run
+
+/**
+ * Opens a channel, brings the proxy up and runs one command with the proxy settings in its own
+ * environment. When the budget is used, the command gets SIGTERM and the channel closes.
+ */
+async function run(opts: ConnectOptions, argv: string[]) {
+  if (opts.fullTunnel) throw new UserError("payguard run uses the app-level proxy; drop --full-tunnel");
+  if (argv.length === 0) throw new UserError("usage: payguard run --node <url> --budget 0.01 -- <command> [args...]");
+  const c = await establish(opts);
+  if (!c) return;
+  const tunnel = c.tunnel as ProxyTunnel;
+  const status = await StatusServer.start();
+  let child: ChildProcess | undefined;
+  let childEnded: string | undefined;
+  let result: PayLoopResult;
+  try {
+    say(`[payguard] channel #${c.channelId}, budget ${tusd8(c.budget)}. The agent starts once the exit check passes.`);
+    result = await payLoop(
+      { tunnel, session: c.session, ctx, channelId: c.channelId, receiptUrl: c.s.receiptUrl, policy: policyOf(c) },
+      {
+        render: false,
+        onStatus: (s) => status.update(s),
+        onReady: () => {
+          say(`[payguard] starting: ${argv.join(" ")}`);
+          const started = startChild(argv, { ...tunnel.proxyEnv(), PAYGUARD_STATUS_URL: status.url, NODE_USE_ENV_PROXY: "1" });
+          started.once("exit", () => (childEnded = describeExit(started)));
+          started.once("error", (err) => (childEnded = `could not start: ${err.message}`));
+          child = started;
+        },
+        stopReason: () => (childEnded ? `the agent finished (${childEnded})` : undefined),
+      },
+    );
+  } catch (err) {
+    if (child) await stopChild(child);
+    await status.close();
+    await tunnel.down().catch(() => undefined);
+    say(`\nchannel #${c.channelId} stays open on chain until the node closes it.`);
+    refundHint(c.channelId, c.expiry, c.record.signed === 0n);
+    throw err;
+  }
+
+  if (child && !childEnded) {
+    const bar = `[payguard] ${"━".repeat(66)}`;
+    say(bar);
+    say(result.budgetUsed
+      ? `[payguard] BUDGET USED: ${tusd8(result.signed)} of ${tusd8(c.budget)} paid. Sending SIGTERM to the agent (pid ${child.pid}).`
+      : `[payguard] stopping (${result.reason}). Sending SIGTERM to the agent (pid ${child.pid}).`);
+    say(bar);
+    say(`[payguard] agent ${await stopChild(child)}`);
+  }
+  await status.close();
+  say(`[payguard] stopping: ${result.reason}`);
+  await finish(c, result);
+}
+
 // ---------------------------------------------------------------- setup, status, refund, down
 
 async function setup() {
@@ -304,19 +364,22 @@ async function main() {
     },
   });
   const [command, arg] = positionals;
-  if (command === "connect" && values.node) {
-    await connect({
-      node: values.node,
-      budget: values.budget,
-      hours: values.hours,
-      account: values.account,
-      maxPrice: values["max-price"],
-      dns: values.dns,
-      rpc: values.rpc,
-      fullTunnel: values["full-tunnel"],
-      socksPort: port(values["socks-port"], "--socks-port"),
-      httpPort: port(values["http-port"], "--http-port"),
-    });
+  const connectOptions = (node: string): ConnectOptions => ({
+    node,
+    budget: values.budget,
+    hours: values.hours,
+    account: values.account,
+    maxPrice: values["max-price"],
+    dns: values.dns,
+    rpc: values.rpc,
+    fullTunnel: values["full-tunnel"],
+    socksPort: port(values["socks-port"], "--socks-port"),
+    httpPort: port(values["http-port"], "--http-port"),
+  });
+  if (command === "run" && values.node) {
+    await run(connectOptions(values.node), positionals.slice(1));
+  } else if (command === "connect" && values.node) {
+    await connect(connectOptions(values.node));
   } else if (command === "setup") {
     await setup();
   } else if (command === "status" && arg && /^\d+$/.test(arg)) {
@@ -331,6 +394,7 @@ async function main() {
     say("usage: payguard setup");
     say("       payguard connect --node <url> [--budget 0.2] [--hours 1] [--account user] [--max-price 0.001]");
     say("                        [--socks-port 1080] [--http-port 1081] [--full-tunnel]");
+    say("       payguard run --node <url> --budget 0.01 [connect options] -- <command> [args...]");
     say("       payguard status <channelId> | payguard refund <channelId> | payguard down");
     process.exitCode = 2;
   }

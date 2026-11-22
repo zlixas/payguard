@@ -29,6 +29,10 @@ export type PayLoopHooks = {
   stopReason?: () => string | undefined;
   /** Called every tick with the live numbers (payguard run serves them to the child). */
   onStatus?: (s: LiveStatus) => void;
+  /** Called once, after the first receipt was accepted and the exit check passed. */
+  onReady?: () => void;
+  /** Redraw the one-line status in place (off when a child process writes to the same terminal). */
+  render?: boolean;
 };
 
 export type PayLoopResult = { reason: string; budgetUsed: boolean; signed: bigint };
@@ -40,6 +44,7 @@ export async function payLoop(p: PayLoopInput, hooks: PayLoopHooks = {}): Promis
   let state: PayState = initialPayState;
   let failures = 0;
   let note = "";
+  let printedNote = "";
   let reason: string | undefined;
   let budgetUsed = false;
   let exitChecked = false;
@@ -81,13 +86,16 @@ export async function payLoop(p: PayLoopInput, hooks: PayLoopHooks = {}): Promis
       if (!exitChecked && state.signedAmount > 0n) {
         exitChecked = true;
         const x = await p.tunnel.exitCheck();
-        console.log(`\n${x.line}`);
+        console.log(hooks.render === false ? `[payguard] ${x.line}` : `\n${x.line}`);
         if (x.problem) reason = x.problem;
+        else hooks.onReady?.();
       }
       reason ??= hooks.stopReason?.();
       const live = { usedBytes, nodeBilledBytes: state.nodeBilledBytes, paid: state.signedAmount, budget: p.policy.deposit, pricePerMB: p.policy.pricePerMB, elapsedSec: elapsed() };
       hooks.onStatus?.(live);
-      redraw(statusLine({ ...live, note }));
+      if (hooks.render !== false) redraw(statusLine({ ...live, note }));
+      else if (note && note !== printedNote) console.log(`[payguard] ${note}`);
+      printedNote = note;
       if (!reason) await sleep(250);
     }
   } finally {
