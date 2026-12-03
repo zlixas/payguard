@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PayGuard demo</title>
+<style>
+  :root { --bg: #f7f7f5; --card: #ffffff; --ink: #1d1d1b; --muted: #6b6b66; --line: #e4e4df;
+          --ok: #1f7a4d; --ok-bg: #e5f4ec; --bad: #b42318; --bad-bg: #fdecea; --warn: #8a5a00; --warn-bg: #fff4dc;
+          --accent: #3047c8; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #151514; --card: #1e1e1c; --ink: #ecece8; --muted: #9a9a94; --line: #2e2e2b;
+            --ok: #5bd49a; --ok-bg: #17321f; --bad: #ff8b7e; --bad-bg: #3a1815; --warn: #f0bf5a; --warn-bg: #33270f; --accent: #8fa2ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, sans-serif; }
+  header { padding: 20px 24px 8px; display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: baseline; }
+  h1 { font-size: 20px; margin: 0; }
+  .sub { color: var(--muted); }
+  .cards { display: flex; flex-wrap: wrap; gap: 12px; padding: 8px 24px 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; min-width: 160px; }
+  .card .k { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  .card .v { font-size: 20px; font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .wrap { padding: 0 24px 32px; overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+  td.num { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+  tr.attacker td:first-child { border-left: 3px solid var(--bad); }
+  tr.honest td:first-child { border-left: 3px solid var(--ok); }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .s-active, .s-settled { background: var(--ok-bg); color: var(--ok); }
+  .s-cut, .s-error { background: var(--bad-bg); color: var(--bad); }
+  .s-budget, .s-leaving, .s-stopped { background: var(--warn-bg); color: var(--warn); }
+  .s-other { background: var(--line); color: var(--muted); }
+  .role { color: var(--muted); font-size: 12px; }
+  .refused { color: var(--bad); font-size: 12px; margin-top: 3px; }
+  .alert { color: #fff; background: var(--bad); padding: 2px 6px; border-radius: 4px; font-size: 12px; }
+  .note { color: var(--muted); font-size: 12px; margin-top: 3px; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .bar { height: 4px; background: var(--line); border-radius: 2px; margin-top: 4px; min-width: 80px; }
+  .bar > i { display: block; height: 100%; background: var(--accent); border-radius: 2px; }
+  footer { padding: 0 24px 24px; color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>PayGuard demo</h1>
+  <span class="sub" id="mode">connecting…</span>
+</header>
+<div class="cards">
+  <div class="card"><div class="k">Node earned</div><div class="v" id="earned">–</div></div>
+  <div class="card"><div class="k">Open channels</div><div class="v" id="open">–</div></div>
+  <div class="card"><div class="k">Settled channels</div><div class="v" id="closed">–</div></div>
+  <div class="card"><div class="k">Attackers stopped</div><div class="v" id="stopped">–</div></div>
+</div>
+<div class="wrap">
+<table>
+  <thead><tr>
+    <th>Agent</th><th>Status</th><th class="num">Used</th><th class="num">Node billed</th>
+    <th class="num">Paid</th><th class="num">Budget</th><th>Channel</th>
+  </tr></thead>
+  <tbody id="rows"></tbody>
+</table>
+</div>
+<footer>Demo price 0.01 tUSD8/MB; the real price is set by each provider. Tx links come from the chain, not from the agents.</footer>
+<script>
+const $ = (id) => document.getElementById(id);
+const mb = (b) => (Number(b) / 1e6).toFixed(2) + " MB";
+const t8 = (base) => (Number(base) / 1e6).toFixed(4);
+const short = (h) => h ? h.slice(0, 10) + "…" : "";
+function el(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) { if (k === "class") e.className = v; else e.setAttribute(k, v); }
+  for (const k of kids) if (k != null) e.append(k instanceof Node ? k : document.createTextNode(String(k)));
+  return e;
+}
+function txLink(explorer, hash, label) {
+  if (!hash) return null;
+  return explorer ? el("a", { href: explorer + "/tx/" + hash, target: "_blank", rel: "noopener" }, label + " " + short(hash)) : el("span", { title: hash }, label + " " + short(hash));
+}
+function pill(status) {
+  const cls = status === "CUT OFF" ? "s-cut" : status === "error" ? "s-error" : status === "active" ? "s-active" : status === "settled" ? "s-settled"
+    : status === "budget used" ? "s-budget" : status === "leaving" ? "s-leaving" : status === "stopped paying" ? "s-stopped" : "s-other";
+  return el("span", { class: "pill " + cls }, status);
+}
+function render(s) {
+  $("mode").textContent = (s.mode === "testnet" ? "QDay Aevum Testnet: real transactions" : s.mode === "offline" ? "offline: anvil + mock tUSD8" : "starting…");
+  $("earned").textContent = t8(s.provider.earned) + " tUSD8";
+  $("open").textContent = s.provider.openChannels;
+  $("closed").textContent = s.provider.closedChannels;
+  const attackers = s.agents.filter((a) => a.role !== "honest");
+  $("stopped").textContent = attackers.filter((a) => a.status === "CUT OFF" || a.refused.length > 0).length + " / " + attackers.length;
+  const body = $("rows");
+  body.replaceChildren(...s.agents.map((a) => {
+    const budget = Number(a.budget) * 1e6;
+    const pct = budget ? Math.min(100, (Number(a.paid) / budget) * 100) : 0;
+    const who = el("td", {}, el("div", {}, a.name + " "), el("div", { class: "role" }, a.id + " · " + (a.role === "honest" ? "honest researcher" : "attacker: " + a.role)));
+    const st = el("td", {}, pill(a.status));
+    if (a.refused.length) {
+      const last = a.refused[a.refused.length - 1];
+      st.append(el("div", { class: "refused" }, "refused ×" + a.refused.length + ": " + last.code + (last.attempt ? " (" + last.attempt + ")" : "")));
+    }
+    for (const m of a.alerts) st.append(el("div", {}, el("span", { class: "alert" }, m)));
+    if (a.note) st.append(el("div", { class: "note" }, a.note));
+    const paid = el("td", { class: "num" }, t8(a.settledPaid ?? a.paid), el("div", { class: "bar" }, el("i", { style: "width:" + pct + "%" })));
+    const ch = el("td", {});
+    if (a.channelId) ch.append(el("div", {}, "#" + a.channelId + (a.chainState ? " · " + a.chainState : "")));
+    const o = txLink(s.explorer, a.openTx, "open"); if (o) ch.append(el("div", {}, o));
+    const c = txLink(s.explorer, a.closeTx, "close"); if (c) ch.append(el("div", {}, c));
+    if (a.settledRefund) ch.append(el("div", { class: "note" }, "refunded " + t8(a.settledRefund)));
+    return el("tr", { class: a.role === "honest" ? "honest" : "attacker" }, who, st,
+      el("td", { class: "num" }, mb(a.usedBytes)), el("td", { class: "num" }, mb(a.nodeBilledBytes)), paid, el("td", { class: "num" }, a.budget), ch);
+  }));
+}
+const es = new EventSource("/events");
+es.onmessage = (m) => render(JSON.parse(m.data));
+es.onerror = () => { $("mode").textContent = "panel connection lost; retrying…"; };
+</script>
+</body>
+</html>

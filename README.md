@@ -82,6 +82,20 @@ no sudo, so it coexists with other VPNs and local proxies:
 `--full-tunnel` sends the whole Mac through the node with wg-quick instead
 (`brew install wireguard-tools`, needs sudo).
 
+## Docker demo
+
+```bash
+demo/up.sh offline       # one node, 7 honest research agents, 3 attackers, live panel on 127.0.0.1:8080
+```
+
+Seven honest research agents pay per MB until their budget runs out. Three attackers fail:
+- forged receipts are refused;
+- an agent that stops paying is cut off;
+- a second WireGuard key on the same channel is refused.
+
+The demo runs at a **demo price of 0.01 tUSD8/MB**; the real price is set by each provider.
+See [docs/DEMO.md](docs/DEMO.md).
+
 ## Layout
 
 ```
@@ -90,6 +104,7 @@ packages/protocol/   shared wire protocol: EIP-712 receipts and sessions, pricin
 packages/daemon/     provider daemon (WireGuard + metering + settlement)
 packages/client/     reference client for macOS (`payguard connect`)
 deploy/              one-shot Debian 12 installer and its templates
+demo/                Docker Compose demo (packages/demo holds its code)
 ```
 
 ## Development

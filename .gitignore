@@ -15,3 +15,8 @@ contracts/broadcast/**/*.lock
 node_modules/
 dist/
 .DS_Store
+
+# Docker demo: passwords and throwaway wallets never go into git
+demo/secrets/*
+!demo/secrets/README.md
+demo/.wallets/

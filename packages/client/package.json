@@ -11,6 +11,9 @@
   "bin": {
     "payguard": "src/cli.ts"
   },
+  "exports": {
+    "./*": "./src/*"
+  },
   "scripts": {
     "test": "node --test 'test/**/*.test.ts'",
     "typecheck": "tsc -p ."

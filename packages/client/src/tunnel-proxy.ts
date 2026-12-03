@@ -249,6 +249,13 @@ export class ProxyTunnel implements Tunnel {
         return undefined;
       }
     };
+    // The offline demo has no internet: its corpus server answers /cdn-cgi/trace in the same format.
+    const custom = process.env.PAYGUARD_EXIT_URL;
+    if (custom) {
+      const ip = await trace(custom);
+      const line = `proxy exit ${ip ?? "unreachable"}${ip === this.endpointIp ? " (the node)" : ""}  │  checked with ${custom}`;
+      return ip === this.endpointIp ? { line } : { line, problem: ip ? `proxied traffic leaves from ${ip}, not the node` : "nothing gets out through the proxy" };
+    }
     const [ipv4, byName, ipv6] = await Promise.all([
       trace("https://1.1.1.1/cdn-cgi/trace"),
       trace("https://cloudflare.com/cdn-cgi/trace"),

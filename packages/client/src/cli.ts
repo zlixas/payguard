@@ -17,20 +17,13 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { type Hash, type LocalAccount, parseUnits } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import {
-  type InfoResponse,
-  type SessionResponse,
-  aevumTestnet,
-  aevumTestnetDeployment,
-  bytesPaidFor,
-  decryptKeystore,
-  signSession,
-  wgKeyToBytes32,
-} from "@payguard/protocol";
+import { type InfoResponse, type SessionResponse, bytesPaidFor, decryptKeystore, readPasswordFile, signSession, wgKeyToBytes32 } from "@payguard/protocol";
 import { checkInfo, checkSession, getInfo, openSession, sayGoodbye } from "./node-api.ts";
-import { type PinnedNode, findPinnedNode } from "./nodes.ts";
+import { type Network, aevumNetwork, loadNetwork, loadPin, txLink } from "./network.ts";
+import { type PinnedNode } from "./nodes.ts";
 import { UserVault } from "./onchain.ts";
 import { type PayLoopResult, payLoop } from "./payloop.ts";
+import { Reporter } from "./report.ts";
 import { StatusServer, describeExit, startChild, stopChild } from "./run.ts";
 import { confirm, mb, promptHidden, tusd8 } from "./terminal.ts";
 import { type Tunnel } from "./tunnel.ts";
@@ -42,23 +35,37 @@ import { connectedVpns, generateWgKeyPair, wgQuick, which } from "./wireguard.ts
 const STATE_DIR = join(homedir(), ".payguard");
 const WG_CONF = join(STATE_DIR, "wg", "payguard.conf");
 const PROXY_CONF = join(STATE_DIR, "run", "wireproxy.conf");
-const EXPLORER = aevumTestnet.blockExplorers.default.url;
-const deployment = aevumTestnetDeployment;
-const ctx = { chainId: deployment.chainId, vault: deployment.vault };
+let activeReporter: Reporter | undefined;
+
+// Aevum Testnet unless --deployment-file says otherwise (the Docker demo's anvil chain).
+let net: Network = aevumNetwork;
+let deployment = net.deployment;
+let ctx = { chainId: deployment.chainId, vault: deployment.vault };
+
+function useNetwork(n: Network): void {
+  net = n;
+  deployment = n.deployment;
+  ctx = { chainId: deployment.chainId, vault: deployment.vault };
+}
 
 class UserError extends Error {}
 
 const say = (s = "") => console.log(s);
 
-async function unlock(name: string): Promise<LocalAccount> {
-  const path = join(homedir(), ".foundry", "keystores", name);
+/**
+ * The wallet: ~/.foundry/keystores/<name>, or a keystore file given with --keystore. The password is
+ * typed, or read from --password-file (a Docker secret in the demo; never an argument or env var).
+ */
+async function unlock(name: string, keystore?: string, passwordFile?: string): Promise<LocalAccount> {
+  const path = keystore ?? join(homedir(), ".foundry", "keystores", name);
   let json: string;
   try {
     json = readFileSync(path, "utf8");
   } catch {
     throw new UserError(`no keystore at ${path} (make one with: cast wallet new ~/.foundry/keystores ${name})`);
   }
-  const account = privateKeyToAccount(decryptKeystore(json, await promptHidden(`Password for keystore "${name}": `)));
+  const password = passwordFile ? readPasswordFile(passwordFile) : await promptHidden(`Password for keystore "${name}": `);
+  const account = privateKeyToAccount(decryptKeystore(json, password));
   say(`wallet ${account.address}`);
   return account;
 }
@@ -82,6 +89,12 @@ export type ConnectOptions = {
   fullTunnel: boolean;
   socksPort: number;
   httpPort: number;
+  keystore?: string;
+  passwordFile?: string;
+  /** Skip the confirmation before open(). Only accepted together with --password-file. */
+  yes: boolean;
+  pinFile?: string;
+  reporter: Reporter;
 };
 
 type Connection = {
@@ -103,7 +116,7 @@ type Connection = {
  * user is told how to get the deposit back.
  */
 async function establish(opts: ConnectOptions): Promise<Connection | undefined> {
-  const pin = findPinnedNode(opts.node);
+  const pin = loadPin(opts.node, opts.pinFile);
   if (!pin) throw new UserError(`${opts.node} is not a pinned node (see README: Public node)`);
   if (opts.fullTunnel && !which("wg-quick")) throw new UserError("wg-quick not found. Install it with: brew install wireguard-tools");
   if (!opts.fullTunnel) await assertWireproxy().catch((e: Error) => Promise.reject(new UserError(e.message)));
@@ -128,30 +141,33 @@ async function establish(opts: ConnectOptions): Promise<Connection | undefined> 
   say(`mode      ${opts.fullTunnel ? "full tunnel: every app on this Mac goes through the node" : `app-level proxy on 127.0.0.1: only apps you point at it go through the node and are billed`}`);
 
   // 2. The wallet and the plan.
-  const account = await unlock(opts.account);
-  const vault = new UserVault(deployment, aevumTestnet, account, opts.rpc);
+  const account = await unlock(opts.account, opts.keystore, opts.passwordFile);
+  const vault = new UserVault(deployment, net.chain, account, opts.rpc);
   const [{ token, native }, gas, now] = await Promise.all([vault.balances(), vault.openGasCost(), vault.blockTime()]);
   if (token < budget) throw new UserError(`wallet holds ${tusd8(token)}, budget is ${tusd8(budget)}`);
   if (native < gas) throw new UserError(`wallet holds ${native} wei of tQDAY, open() needs about ${gas}`);
   const expiry = now + Math.round(hours * 3600);
   say();
-  say(`Open a channel on QDay Aevum Testnet:`);
+  say(`Open a channel on ${net.chain.name === "QDay Aevum Testnet" ? "QDay Aevum Testnet" : `chain ${deployment.chainId}`}:`);
   say(`  deposit   ${tusd8(budget)}  (≈ ${mb(bytesPaidFor(budget, info.pricePerMB))} at this price)`);
   say(`  provider  ${info.provider}`);
   say(`  expiry    ${new Date(expiry * 1000).toLocaleString()}  (unused deposit comes back when the channel closes)`);
   say(`  gas       ≤ ${(Number(gas) / 1e18).toFixed(6)} tQDAY, one transaction (permit, no separate approve)`);
   say(`  wallet    ${tusd8(token)} now`);
-  if (!(await confirm("Send the open() transaction?"))) {
+  if (opts.yes) say("--yes: sending without asking");
+  else if (!(await confirm("Send the open() transaction?"))) {
     say("Nothing sent.");
     return undefined;
   }
+  opts.reporter.send({ type: "opening", user: account.address, budget, pricePerMB: info.pricePerMB });
 
   // 3. A fresh session key, in memory only: it signs receipts, and can never move funds.
   const session = privateKeyToAccount(generatePrivateKey());
   const opened = await vault.open({ provider: info.provider, signer: session.address, amount: budget, expiry });
   const record = { node: pin.url, channelId: opened.channelId, deposit: budget, expiry, openTx: opened.txHash, signed: 0n };
   saveRecord(opened.channelId, record);
-  say(`channel #${opened.channelId} open: ${EXPLORER}/tx/${opened.txHash}`);
+  say(`channel #${opened.channelId} open: ${txLink(net, opened.txHash)}`);
+  opts.reporter.send({ type: "opened", channelId: opened.channelId, openTx: opened.txHash, user: account.address, budget });
 
   try {
     // 4. Handshake: bind a new WireGuard key to the channel; the answer must carry the pinned server key.
@@ -179,8 +195,10 @@ async function establish(opts: ConnectOptions): Promise<Connection | undefined> 
       );
       tunnel = t;
     }
+    opts.reporter.send({ type: "tunnel", channelId: opened.channelId, clientAddress: s.clientAddress });
     return { pin, info, vault, session, channelId: opened.channelId, expiry, budget, s, tunnel, record };
   } catch (err) {
+    opts.reporter.send({ type: "error", message: err instanceof Error ? err.message : String(err) });
     say(`\nchannel #${opened.channelId} stays open on chain.`);
     refundHint(opened.channelId, expiry, true);
     throw err;
@@ -193,7 +211,7 @@ function policyOf(c: Connection) {
 }
 
 /** Says goodbye (the node closes now), removes the tunnel and reports how the channel settled. */
-async function finish(c: Connection, result: PayLoopResult): Promise<void> {
+async function finish(c: Connection, result: PayLoopResult, reporter: Reporter): Promise<void> {
   c.record.signed = result.signed;
   saveRecord(c.channelId, c.record);
   let closing = false;
@@ -205,11 +223,15 @@ async function finish(c: Connection, result: PayLoopResult): Promise<void> {
   await c.tunnel.down();
   say("tunnel down");
 
-  if (!closing) return refundHint(c.channelId, c.expiry, result.signed === 0n);
+  reporter.send({ type: "stopped", reason: result.reason, budgetUsed: result.budgetUsed, signed: result.signed, closing });
+  if (!closing && result.signed === 0n) return refundHint(c.channelId, c.expiry, true);
+  // Without an answer to goodbye the node may still be closing (for example because the deposit was
+  // used up): watch the chain for a while before giving the refund hint.
   say("waiting for the node to close the channel on chain…");
-  const settled = await c.vault.waitSettled(c.channelId, 5 * 60_000);
+  const settled = await c.vault.waitSettled(c.channelId, closing ? 5 * 60_000 : 30_000);
   if (settled?.kind === "closed") {
-    say(`channel #${c.channelId} closed: ${EXPLORER}/tx/${settled.txHash}`);
+    say(`channel #${c.channelId} closed: ${txLink(net, settled.txHash)}`);
+    reporter.send({ type: "settled", channelId: c.channelId, closeTx: settled.txHash, paidToProvider: settled.paidToProvider, refundedToUser: settled.refundedToUser });
     say(`  paid to node  ${tusd8(settled.paidToProvider)}`);
     say(`  refunded      ${tusd8(settled.refundedToUser)}`);
     say(`  wallet        ${tusd8((await c.vault.balances()).token)}`);
@@ -250,7 +272,7 @@ async function connect(opts: ConnectOptions) {
   }
   say();
   say(`stopping: ${result.reason}`);
-  await finish(c, result);
+  await finish(c, result, opts.reporter);
 }
 
 // ---------------------------------------------------------------- run
@@ -275,9 +297,13 @@ async function run(opts: ConnectOptions, argv: string[]) {
       { tunnel, session: c.session, ctx, channelId: c.channelId, receiptUrl: c.s.receiptUrl, policy: policyOf(c) },
       {
         render: false,
-        onStatus: (s) => status.update(s),
+        onStatus: (s) => {
+          status.update(s);
+          opts.reporter.status({ channelId: c.channelId, ...s });
+        },
         onReady: () => {
           say(`[payguard] starting: ${argv.join(" ")}`);
+          opts.reporter.send({ type: "ready", channelId: c.channelId });
           const started = startChild(argv, { ...tunnel.proxyEnv(), PAYGUARD_STATUS_URL: status.url, NODE_USE_ENV_PROXY: "1" });
           started.once("exit", () => (childEnded = describeExit(started)));
           started.once("error", (err) => (childEnded = `could not start: ${err.message}`));
@@ -302,11 +328,12 @@ async function run(opts: ConnectOptions, argv: string[]) {
       ? `[payguard] BUDGET USED: ${tusd8(result.signed)} of ${tusd8(c.budget)} paid. Sending SIGTERM to the agent (pid ${child.pid}).`
       : `[payguard] stopping (${result.reason}). Sending SIGTERM to the agent (pid ${child.pid}).`);
     say(bar);
+    opts.reporter.send({ type: result.budgetUsed ? "budget_used" : "stopping", reason: result.reason, signed: result.signed, pid: child.pid });
     say(`[payguard] agent ${await stopChild(child)}`);
   }
   await status.close();
   say(`[payguard] stopping: ${result.reason}`);
-  await finish(c, result);
+  await finish(c, result, opts.reporter);
 }
 
 // ---------------------------------------------------------------- setup, status, refund, down
@@ -319,7 +346,7 @@ async function setup() {
 }
 
 async function status(id: bigint) {
-  const vault = new UserVault(deployment, aevumTestnet, privateKeyToAccount(generatePrivateKey()));
+  const vault = new UserVault(deployment, net.chain, privateKeyToAccount(generatePrivateKey()));
   const ch = await vault.readChannel(id);
   if (!ch) return say(`channel #${id} is settled (closed or refunded), or never existed`);
   const left = ch.expiry - (await vault.blockTime());
@@ -329,7 +356,7 @@ async function status(id: bigint) {
 
 async function refund(id: bigint, accountName: string) {
   const account = await unlock(accountName);
-  const vault = new UserVault(deployment, aevumTestnet, account);
+  const vault = new UserVault(deployment, net.chain, account);
   const ch = await vault.readChannel(id);
   if (!ch) throw new UserError(`channel #${id} is already settled`);
   if (ch.user.toLowerCase() !== account.address.toLowerCase()) throw new UserError(`channel #${id} belongs to ${ch.user}`);
@@ -337,7 +364,7 @@ async function refund(id: bigint, accountName: string) {
   if (left > 0) throw new UserError(`channel #${id} expires in ${Math.ceil(left / 60)} min; refund() only works after expiry`);
   if (!(await confirm(`Refund ${tusd8(ch.deposit)} from channel #${id}?`))) return say("Nothing sent.");
   const tx: Hash = await vault.refund(id);
-  say(`refunded: ${EXPLORER}/tx/${tx}`);
+  say(`refunded: ${txLink(net, tx)}`);
 }
 
 // ---------------------------------------------------------------- main
@@ -361,8 +388,17 @@ async function main() {
       "full-tunnel": { type: "boolean", default: false },
       "socks-port": { type: "string", default: "1080" },
       "http-port": { type: "string", default: "1081" },
+      keystore: { type: "string" },
+      "password-file": { type: "string" },
+      yes: { type: "boolean", default: false },
+      "pin-file": { type: "string" },
+      "deployment-file": { type: "string" },
+      "report-url": { type: "string" },
+      "report-id": { type: "string", default: "payguard" },
     },
   });
+  useNetwork(loadNetwork(values["deployment-file"]));
+  if (values.yes && !values["password-file"]) throw new UserError("--yes is only for unattended runs with --password-file");
   const [command, arg] = positionals;
   const connectOptions = (node: string): ConnectOptions => ({
     node,
@@ -375,6 +411,11 @@ async function main() {
     fullTunnel: values["full-tunnel"],
     socksPort: port(values["socks-port"], "--socks-port"),
     httpPort: port(values["http-port"], "--http-port"),
+    keystore: values.keystore,
+    passwordFile: values["password-file"],
+    yes: values.yes,
+    pinFile: values["pin-file"],
+    reporter: (activeReporter = new Reporter(values["report-url"], values["report-id"])),
   });
   if (command === "run" && values.node) {
     await run(connectOptions(values.node), positionals.slice(1));
@@ -400,7 +441,9 @@ async function main() {
   }
 }
 
-main().catch((err) => {
+main()
+  .then(() => activeReporter?.flush())
+  .catch((err) => {
   console.error(`\nerror: ${err instanceof Error ? err.message : String(err)}`);
   process.exit(1);
 });

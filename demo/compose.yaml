@@ -1,0 +1,72 @@
+# PayGuard demo: one node, seven honest research agents, three attackers, a live panel.
+# Start it with demo/up.sh offline|testnet (it builds the image and adds the mode's overlay).
+name: payguard-demo
+
+networks:
+  demo:
+    # RFC 2544 benchmarking space: not one of the private ranges the node's firewall drops for
+    # tunnel traffic, so the offline corpus is reached through the tunnel like a public site.
+    ipam:
+      config:
+        - subnet: 198.18.0.0/24
+          gateway: 198.18.0.1
+
+volumes:
+  shared: {}
+  provider-state: {}
+
+x-agent: &agent
+  image: payguard-demo:local
+  pull_policy: never
+  command: ["node", "/app/packages/demo/src/agent.ts"]
+  volumes: ["shared:/shared:ro"]
+  read_only: true
+  tmpfs: ["/tmp"]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: "no"
+  depends_on:
+    provider:
+      condition: service_healthy
+
+services:
+  provider:
+    image: payguard-demo:local
+    pull_policy: never
+    entrypoint: ["provider-entrypoint"]
+    # The node needs NET_ADMIN for wg0 and nftables, and /dev/net/tun for the wireguard-go fallback.
+    cap_add: [NET_ADMIN]
+    devices: ["/dev/net/tun:/dev/net/tun"]
+    sysctls:
+      net.ipv4.ip_forward: "1"
+    volumes: ["shared:/shared", "provider-state:/state"]
+    networks:
+      demo: { ipv4_address: 198.18.0.2 }
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://127.0.0.1:7000/v1/info"]
+      interval: 2s
+      timeout: 2s
+      retries: 150
+
+  panel:
+    image: payguard-demo:local
+    pull_policy: never
+    command: ["node", "/app/packages/demo/src/panel/server.ts"]
+    volumes: ["shared:/shared:ro"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports: ["127.0.0.1:${PANEL_PORT:-8080}:8080"]
+    networks:
+      demo: { ipv4_address: 198.18.0.5 }
+
+  agent-1:  { <<: *agent, environment: { AGENT_ID: agent-1,  HOME: /tmp }, networks: { demo: { ipv4_address: 198.18.0.101 } } }
+  agent-2:  { <<: *agent, environment: { AGENT_ID: agent-2,  HOME: /tmp }, networks: { demo: { ipv4_address: 198.18.0.102 } } }
+  agent-3:  { <<: *agent, environment: { AGENT_ID: agent-3,  HOME: /tmp }, networks: { demo: { ipv4_address: 198.18.0.103 } } }
+  agent-4:  { <<: *agent, environment: { AGENT_ID: agent-4,  HOME: /tmp }, networks: { demo: { ipv4_address: 198.18.0.104 } } }
+  agent-5:  { <<: *agent, environment: { AGENT_ID: agent-5,  HOME: /tmp }, networks: { demo: { ipv4_address: 198.18.0.105 } } }
+  agent-6:  { <<: *agent, environment: { AGENT_ID: agent-6,  HOME: /tmp }, networks: { demo: { ipv4_address: 198.18.0.106 } } }
+  agent-7:  { <<: *agent, environment: { AGENT_ID: agent-7,  HOME: /tmp }, networks: { demo: { ipv4_address: 198.18.0.107 } } }
+  agent-8:  { <<: *agent, environment: { AGENT_ID: agent-8,  HOME: /tmp }, networks: { demo: { ipv4_address: 198.18.0.108 } } }
+  agent-9:  { <<: *agent, environment: { AGENT_ID: agent-9,  HOME: /tmp }, networks: { demo: { ipv4_address: 198.18.0.109 } } }
+  agent-10: { <<: *agent, environment: { AGENT_ID: agent-10, HOME: /tmp }, networks: { demo: { ipv4_address: 198.18.0.110 } } }

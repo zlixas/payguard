@@ -1,0 +1,45 @@
+# Offline mode: a local anvil chain (Shanghai, like Aevum), MockTUSD8 + the real ChannelVault, and a
+# corpus server instead of the internet. Nothing here is a real transaction.
+services:
+  chain:
+    image: ghcr.io/foundry-rs/foundry:v1.9.0@sha256:3a392c18f9b16e665e932de159fb6fa9ed972c4b4352f2f76a1a8c7ca9b57d39
+    entrypoint: ["anvil"]
+    command: ["--host", "0.0.0.0", "--hardfork", "shanghai", "--accounts", "20", "--silent"]
+    ports: ["127.0.0.1:8545:8545"]
+    networks:
+      demo: { ipv4_address: 198.18.0.3 }
+    healthcheck:
+      test: ["CMD", "cast", "block-number", "--rpc-url", "http://127.0.0.1:8545"]
+      interval: 1s
+      timeout: 2s
+      retries: 60
+
+  library:
+    image: payguard-demo:local
+    pull_policy: never
+    command: ["node", "/app/packages/demo/src/library.ts"]
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      demo: { ipv4_address: 198.18.0.20 }
+
+  setup:
+    image: payguard-demo:local
+    pull_policy: never
+    command: ["node", "/app/packages/demo/src/setup-offline.ts"]
+    volumes: ["shared:/shared"]
+    restart: "no"
+    networks:
+      demo: { ipv4_address: 198.18.0.4 }
+    depends_on:
+      chain:
+        condition: service_healthy
+
+  provider:
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+      library:
+        condition: service_started

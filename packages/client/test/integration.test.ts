@@ -100,10 +100,11 @@ test("connect flow: permit-only open, pinned handshake, pay, goodbye, immediate 
     const r = await service.receipt(s.clientAddress, { channelId, cumulativeAmount: 1500n, signature: await signReceipt(session, ctx, { channelId, cumulativeAmount: 1500n }) });
     assert.equal(r.acceptedAmount, "1500");
     assert.deepEqual(await service.goodbye(s.clientAddress), { closing: true });
-    assert.equal(wg.table.has(wgKeys.publicKey), false, "the peer is gone at once");
+    assert.ok(wg.table.has(wgKeys.publicKey), "the peer stays until the answer is out");
 
-    // The node closes right away, not 15 minutes before expiry.
+    // The node closes on its next settlement pass, not 15 minutes before expiry.
     await service.settle();
+    assert.equal(wg.table.has(wgKeys.publicKey), false, "the settlement pass removed the peer");
     const settled = await client.waitSettled(channelId, 30_000, 200);
     assert.equal(settled?.kind, "closed");
     assert.equal(settled?.kind === "closed" && settled.paidToProvider, 1500n);

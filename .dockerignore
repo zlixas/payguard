@@ -1,0 +1,11 @@
+# Never in the demo image: secrets, wallets, local state, build output that the image rebuilds.
+.env
+.env.*
+demo/secrets
+demo/.wallets
+**/node_modules
+contracts/out
+contracts/cache
+contracts/broadcast
+.git
+**/.DS_Store

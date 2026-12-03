@@ -30,8 +30,10 @@ const TOPICS = (process.env.AGENT_URLS?.split(",") ?? [
 setGlobalDispatcher(new EnvHttpProxyAgent({ proxyTunnel: true })); // CONNECT even for http:// (wireproxy speaks only CONNECT)
 
 const statusUrl = process.env.PAYGUARD_STATUS_URL;
+/** Pause between pages; the demo gives each agent its own pace. */
+const PACE_MS = Number(process.env.AGENT_PACE_MS ?? 300);
 const qwenUrl = process.env.QWEN_URL?.replace(/\/+$/, "");
-const say = (s: string) => console.log(`[agent] ${s}`);
+const say = (s: string) => console.log(`[${process.env.AGENT_NAME ?? "agent"}] ${s}`);
 const kb = (bytes: number | bigint) => `${(Number(bytes) / 1000).toFixed(1)} KB`;
 const tusd8 = (base: bigint) => `${(Number(base) / 1e6).toFixed(6)} tUSD8`;
 
@@ -120,6 +122,7 @@ async function main() {
       }
       pages++;
       downloaded += bytes;
+      await new Promise((r) => setTimeout(r, 350)); // payguard's meter ticks every 250 ms
       const after = await status();
       const billed = before && after ? BigInt(after.usedBytes) - BigInt(before.usedBytes) : undefined;
       const cost = billed !== undefined && after ? (billed * BigInt(after.pricePerMB) + 999_999n) / 1_000_000n : undefined;
@@ -142,7 +145,7 @@ async function main() {
           say(`      ↳ summary failed: ${err instanceof Error ? err.message : String(err)}`);
         }
       }
-      await new Promise((r) => setTimeout(r, 300));
+      await new Promise((r) => setTimeout(r, Math.max(0, PACE_MS - 350)));
     }
     if (!stopping) say(`round ${round} done; going round again until the budget is used`);
   }

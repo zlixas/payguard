@@ -326,17 +326,18 @@ export class Service {
   // ---------------------------------------------------------------- POST /v1/goodbye (tunnel only)
 
   /**
-   * The client is leaving. Stop serving and settle now with the latest receipt, so the user gets the
-   * rest of the deposit back in minutes instead of at expiry. Only the tunnel's own peer can ask.
+   * The client is leaving. Settle now with the latest receipt, so the user gets the rest of the
+   * deposit back in minutes instead of at expiry. Only the tunnel's own peer can ask.
    */
   async goodbye(sourceIp: string): Promise<GoodbyeResponseWire> {
     const session = this.store.liveSessionByIp(sourceIp);
     if (!session || session.state !== "active") throw new ServiceError("wrong_channel", "no active session for this tunnel address");
     return this.lock.run(session.channelId.toString(), async () => {
-      await this.removePeer(bytes32ToWgKey(session.wgKey));
-      this.store.setSessionState(session.channelId, "ended");
+      // The peer stays until the next settlement pass (seconds away) removes it and closes: removing
+      // it here would drop this very answer inside the tunnel, and the client would never learn
+      // that the channel is closing.
+      this.closeRequested.add(session.channelId);
       const held = this.store.getReceipt(session.channelId)?.amount ?? 0n;
-      if (held > 0n) this.closeRequested.add(session.channelId);
       this.log.info("client said goodbye", { channelId: session.channelId, closing: held > 0n });
       return { closing: held > 0n };
     });
