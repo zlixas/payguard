@@ -10,7 +10,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { type Address, type Hash, createPublicClient, defineChain, erc20Abi, getAddress, http, parseEventLogs } from "viem";
 import { channelVaultAbi } from "@payguard/protocol";
 import { type DemoDeployment, NODE_URL, files, loadRoster, readJson, waitForFile } from "../common.ts";
-import { type AgentRow, applyReport, newRow } from "./state.ts";
+import { type AgentRow, applyReport, isLoopbackHost, newRow } from "./state.ts";
 
 const roster = loadRoster();
 const rows = new Map<string, AgentRow>(roster.agents.map((a) => [a.id, newRow(a)]));
@@ -46,6 +46,13 @@ async function body(req: IncomingMessage): Promise<string> {
 
 createServer(async (req, res) => {
   const url = (req.url ?? "/").split("?")[0]!;
+  const agentRoute = url === "/report" || url.startsWith("/control/");
+  // Everything a browser uses must come to a loopback name (see isLoopbackHost). Agents reach the
+  // panel by its compose IP and are checked by token instead.
+  if (!agentRoute && !isLoopbackHost(req.headers.host)) {
+    res.writeHead(421).end();
+    return;
+  }
   const file = req.method === "GET" ? STATIC[url] : undefined;
   if (file) {
     res.writeHead(200, { "content-type": file[1], "cache-control": "no-store" }).end(staticFile(file[0]));

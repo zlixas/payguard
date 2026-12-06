@@ -87,3 +87,9 @@ test("STOP closes with the reason 'stopped by owner'", () => {
   assert.equal(row.receipts, 14);
   assert.equal(row.reportedSigned, "9000");
 });
+
+test("browser endpoints answer only to a loopback Host (DNS rebinding)", async () => {
+  const { isLoopbackHost } = await import("../src/panel/state.ts");
+  for (const h of ["127.0.0.1:8080", "localhost:8088", "[::1]:8080", "127.0.0.1"]) assert.equal(isLoopbackHost(h), true, h);
+  for (const h of [undefined, "", "evil.example:8080", "127.0.0.1.evil.example", "localhost.evil.example:8080", "198.18.0.5:8080", "[::2]:8080"]) assert.equal(isLoopbackHost(h), false, String(h));
+});

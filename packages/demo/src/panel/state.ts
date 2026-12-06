@@ -152,6 +152,16 @@ export function applyReport(row: AgentRow, e: Record<string, unknown>): void {
   }
 }
 
+/**
+ * The panel's browser endpoints answer only to a loopback Host header. A page on another site that
+ * rebinds its own name to 127.0.0.1 (DNS rebinding) still sends its own name as Host, so it is refused.
+ */
+export function isLoopbackHost(host: string | undefined): boolean {
+  if (!host) return false;
+  const name = host.startsWith("[") ? host.slice(0, host.indexOf("]") + 1) : host.split(":")[0];
+  return name === "127.0.0.1" || name === "localhost" || name === "[::1]";
+}
+
 /** Plain-English labels for the node's error codes, for the panel and the receipts. */
 export const PLAIN: Record<string, string> = {
   bad_signature: "Forged payment rejected",
