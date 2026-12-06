@@ -36,6 +36,7 @@ export class StatusServer {
           s === undefined
             ? null
             : {
+                receipts: s.receipts,
                 usedBytes: s.usedBytes.toString(),
                 nodeBilledBytes: s.nodeBilledBytes.toString(),
                 paid: s.paid.toString(),

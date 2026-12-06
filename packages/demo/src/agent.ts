@@ -82,7 +82,24 @@ async function main() {
       ...(exit ? { AGENT_EXIT_URL: exit } : {}),
     },
   });
+  // The panel's STOP button: payguard run treats SIGINT like Ctrl+C (goodbye, close, refund).
+  const controlUrl = PANEL_REPORT_URL.replace(/\/report$/, `/control/${spec!.id}`);
+  const poll = setInterval(async () => {
+    try {
+      const res = await fetch(controlUrl, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(1500) });
+      if (res.ok && ((await res.json()) as { stop?: boolean }).stop) {
+        clearInterval(poll);
+        console.log(`[${spec!.name}] STOP from the panel: asking payguard to leave now`);
+        reporter.send({ type: "stop_requested" });
+        child.kill("SIGINT");
+      }
+    } catch {
+      // the panel being away never stops the agent
+    }
+  }, 1000);
   const code = await new Promise<number>((resolve) => child.once("exit", (c) => resolve(c ?? 1)));
+  clearInterval(poll);
+  await reporter.flush();
   if (code !== 0) reporter.send({ type: "error", message: `payguard run exited with ${code}` });
   process.exitCode = code;
 }

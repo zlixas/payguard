@@ -5,118 +5,195 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PayGuard demo</title>
 <style>
-  :root { --bg: #f7f7f5; --card: #ffffff; --ink: #1d1d1b; --muted: #6b6b66; --line: #e4e4df;
-          --ok: #1f7a4d; --ok-bg: #e5f4ec; --bad: #b42318; --bad-bg: #fdecea; --warn: #8a5a00; --warn-bg: #fff4dc;
-          --accent: #3047c8; }
+  :root {
+    --bg: #f5f4f0; --card: #ffffff; --ink: #1c1c1a; --muted: #6a6a64; --line: #e2e1dc;
+    --ok: #18794e; --ok-bg: #e3f3ea; --bad: #b42318; --bad-bg: #fdecea; --bad-line: #f2b8b2;
+    --warn: #8a5a00; --warn-bg: #fff3d6; --accent: #2f45c4; --accent-bg: #e8ebfb;
+    --paper: #fffdf6; --paper-ink: #2a2721;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #151514; --card: #1e1e1c; --ink: #ecece8; --muted: #9a9a94; --line: #2e2e2b;
-            --ok: #5bd49a; --ok-bg: #17321f; --bad: #ff8b7e; --bad-bg: #3a1815; --warn: #f0bf5a; --warn-bg: #33270f; --accent: #8fa2ff; }
+    :root {
+      --bg: #141413; --card: #1d1d1b; --ink: #ecebe6; --muted: #9c9b94; --line: #2d2d2a;
+      --ok: #5fd39c; --ok-bg: #15301f; --bad: #ff8a7d; --bad-bg: #351614; --bad-line: #6a2a25;
+      --warn: #f2c25c; --warn-bg: #33270f; --accent: #91a2ff; --accent-bg: #1e2447;
+    }
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, sans-serif; }
-  header { padding: 20px 24px 8px; display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: baseline; }
-  h1 { font-size: 20px; margin: 0; }
-  .sub { color: var(--muted); }
-  .cards { display: flex; flex-wrap: wrap; gap: 12px; padding: 8px 24px 16px; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; min-width: 160px; }
-  .card .k { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
-  .card .v { font-size: 20px; font-variant-numeric: tabular-nums; margin-top: 2px; }
-  .wrap { padding: 0 24px 32px; overflow-x: auto; }
-  table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
-  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
-  th { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
-  td.num { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
-  tr.attacker td:first-child { border-left: 3px solid var(--bad); }
-  tr.honest td:first-child { border-left: 3px solid var(--ok); }
-  .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
-  .s-active, .s-settled { background: var(--ok-bg); color: var(--ok); }
-  .s-cut, .s-error { background: var(--bad-bg); color: var(--bad); }
-  .s-budget, .s-leaving, .s-stopped { background: var(--warn-bg); color: var(--warn); }
-  .s-other { background: var(--line); color: var(--muted); }
-  .role { color: var(--muted); font-size: 12px; }
-  .refused { color: var(--bad); font-size: 12px; margin-top: 3px; }
-  .alert { color: #fff; background: var(--bad); padding: 2px 6px; border-radius: 4px; font-size: 12px; }
-  .note { color: var(--muted); font-size: 12px; margin-top: 3px; }
-  a { color: var(--accent); text-decoration: none; }
-  a:hover { text-decoration: underline; }
-  .bar { height: 4px; background: var(--line); border-radius: 2px; margin-top: 4px; min-width: 80px; }
-  .bar > i { display: block; height: 100%; background: var(--accent); border-radius: 2px; }
-  footer { padding: 0 24px 24px; color: var(--muted); font-size: 12px; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1200px; margin: 0 auto; padding: 0 16px 40px; }
+  h2 { font-size: 17px; margin: 28px 0 10px; display: flex; align-items: center; gap: 8px; }
+  a { color: var(--accent); }
+  button { font: inherit; cursor: pointer; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--ink); padding: 6px 12px; }
+  button:hover { border-color: var(--muted); }
+  button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  button.danger { border-color: var(--bad-line); color: var(--bad); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+  .top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 0 6px; flex-wrap: wrap; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 20px; }
+  .mode { font-size: 13px; font-weight: 500; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; }
+
+  .hero { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 20px 22px; margin-top: 8px; }
+  .lede { margin: 0 0 14px; color: var(--muted); max-width: 70ch; }
+  .counter { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; }
+  .counter .big { font-size: clamp(34px, 7vw, 56px); font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; line-height: 1; }
+  .counter .lbl { color: var(--muted); font-size: 15px; }
+  .counter .arrow { font-size: clamp(26px, 5vw, 40px); color: var(--accent); }
+  .saving { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 8px; }
+  .badge { background: var(--accent-bg); color: var(--accent); border-radius: 999px; padding: 3px 12px; font-weight: 600; font-size: 14px; }
+  .flow { list-style: none; margin: 18px 0 0; padding: 0; display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; counter-reset: step; }
+  .flow li { position: relative; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px 10px 42px; font-size: 14px; }
+  .flow li::before { counter-increment: step; content: counter(step); position: absolute; left: 12px; top: 10px; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: #fff; font-weight: 700; font-size: 13px; display: grid; place-items: center; }
+  .flow li:not(:last-child)::after { content: "→"; position: absolute; right: -14px; top: 50%; transform: translateY(-50%); color: var(--muted); font-size: 18px; background: var(--bg); z-index: 1; }
+  .flow b { display: block; }
+  .flow small { color: var(--muted); }
+  @media (max-width: 760px) { .flow { grid-template-columns: 1fr 1fr; } .flow li::after { display: none; } }
+
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-top: 12px; }
+  .stat { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+  .stat .k { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
+  .stat .v { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+  .chart { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+  .chart svg { width: 100%; height: 170px; display: block; }
+  .legend { display: flex; gap: 16px; font-size: 13px; color: var(--muted); padding: 0 4px 4px; }
+  .legend i { display: inline-block; width: 14px; height: 3px; vertical-align: middle; margin-right: 6px; border-radius: 2px; }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 12px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+  .card.attacker { border-color: var(--bad-line); background: linear-gradient(var(--bad-bg), var(--bad-bg)) top/100% 4px no-repeat, var(--card); }
+  .card .head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+  .card .who b { font-size: 16px; }
+  .card .who small { display: block; color: var(--muted); }
+  .chip { display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; padding: 2px 10px; font-weight: 600; font-size: 13px; white-space: nowrap; }
+  .c-ok { background: var(--ok-bg); color: var(--ok); }
+  .c-bad { background: var(--bad-bg); color: var(--bad); }
+  .c-warn { background: var(--warn-bg); color: var(--warn); }
+  .c-info { background: var(--accent-bg); color: var(--accent); }
+  .c-idle { background: var(--line); color: var(--muted); }
+  .metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px 10px; font-size: 13px; }
+  .metrics span { color: var(--muted); display: block; font-size: 12px; }
+  .metrics b { font-variant-numeric: tabular-nums; }
+  .bar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
+  .bar > i { display: block; height: 100%; background: var(--accent); }
+  .attacker .bar > i { background: var(--bad); }
+  .links { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; font-family: var(--mono); }
+  .links a, .links span { text-decoration: none; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .refusals { margin: 0; padding: 0; list-style: none; font-size: 13px; }
+  .refusals li { color: var(--bad); }
+  .refusals code { color: var(--muted); font-size: 12px; }
+  .desc { font-size: 13px; color: var(--muted); }
+  .alert { background: var(--bad); color: #fff; border-radius: 6px; padding: 2px 8px; font-size: 13px; }
+  .note { font-size: 12px; color: var(--muted); }
+  .attack-intro { color: var(--muted); margin: -4px 0 10px; font-size: 14px; }
+  footer { color: var(--muted); font-size: 13px; margin-top: 28px; }
+
+  /* ---------- receipts ---------- */
+  #overlay { position: fixed; inset: 0; background: rgba(20, 20, 18, .55); display: flex; align-items: flex-start; justify-content: center; overflow: auto; padding: 24px 12px; z-index: 10; }
+  #overlay[hidden] { display: none; }
+  .receipt-wrap { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+  .receipt { --edge: 9px; position: relative; width: min(420px, 92vw); background: var(--paper); color: var(--paper-ink); font: 13px/1.55 var(--mono); padding: 26px 22px 30px; filter: drop-shadow(0 10px 18px rgba(0,0,0,.28));
+    animation: printout .9s cubic-bezier(.2,.8,.2,1) both; }
+  .receipt::before, .receipt::after { content: ""; position: absolute; left: 0; right: 0; height: var(--edge);
+    background: linear-gradient(135deg, var(--paper) 50%, transparent 50%) 0 0 / calc(var(--edge) * 2) 100% repeat-x,
+                linear-gradient(225deg, var(--paper) 50%, transparent 50%) 0 0 / calc(var(--edge) * 2) 100% repeat-x; }
+  .receipt::before { top: calc(var(--edge) * -1); transform: scaleY(-1); }
+  .receipt::after { bottom: calc(var(--edge) * -1); }
+  @keyframes printout { from { transform: translateY(-36px); clip-path: inset(0 0 100% 0); } to { transform: none; clip-path: inset(-20px -20px -20px -20px); } }
+  .receipt.rejected { --paper: #fff1ef; }
+  .receipt h3 { text-align: center; margin: 0; font-size: 20px; letter-spacing: .25em; }
+  .receipt .sub { text-align: center; margin: 0 0 10px; font-size: 12px; letter-spacing: .1em; text-transform: uppercase; }
+  .receipt .row { display: flex; justify-content: space-between; gap: 12px; }
+  .receipt .row span:first-child { color: #6b655a; }
+  .receipt .row span:last-child { text-align: right; overflow-wrap: anywhere; }
+  .receipt .rule { border-top: 1px dashed #b9b2a3; margin: 8px 0; }
+  .receipt .text { margin: 4px 0; }
+  .receipt .strong { font-weight: 700; text-align: center; margin: 6px 0; }
+  .receipt .warn { color: #b42318; font-weight: 700; margin: 6px 0; }
+  .receipt a { color: inherit; }
+  .stamp { display: block; width: fit-content; margin: 14px auto 6px; padding: 4px 14px; border: 3px double currentColor; border-radius: 6px; font-weight: 800; letter-spacing: .12em; transform: rotate(-6deg); }
+  .stamp.ok { color: #18794e; }
+  .stamp.bad { color: #b42318; }
+  .stamp.warn { color: #8a5a00; }
+  .qr { display: flex; flex-direction: column; align-items: center; gap: 2px; margin-top: 10px; font-size: 11px; color: #6b655a; }
+  .qr svg { width: 128px; height: 128px; }
+  .receipt-actions { display: flex; gap: 8px; }
+  @media (prefers-reduced-motion: reduce) { .receipt { animation: none; } }
+  @media print {
+    @page { size: auto; margin: 10mm; }
+    body { background: #fff; }
+    main, footer { display: none !important; }
+    #overlay { position: static; background: none; padding: 0; display: block !important; }
+    .receipt-actions { display: none !important; }
+    .receipt { filter: none; animation: none; margin: 12mm auto; break-inside: avoid; }
+  }
 </style>
 </head>
 <body>
-<header>
-  <h1>PayGuard demo</h1>
-  <span class="sub" id="mode">connecting…</span>
-</header>
-<div class="cards">
-  <div class="card"><div class="k">Node earned</div><div class="v" id="earned">–</div></div>
-  <div class="card"><div class="k">Open channels</div><div class="v" id="open">–</div></div>
-  <div class="card"><div class="k">Settled channels</div><div class="v" id="closed">–</div></div>
-  <div class="card"><div class="k">Attackers stopped</div><div class="v" id="stopped">–</div></div>
+<main>
+  <div class="top">
+    <div class="brand">
+      <svg width="28" height="28" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2 4 5v6c0 5 3.4 9.5 8 11 4.6-1.5 8-6 8-11V5l-8-3Zm-1 14-4-4 1.4-1.4L11 13.2l4.6-4.6L17 10l-6 6Z"/></svg>
+      PayGuard <span class="mode" id="mode">connecting…</span>
+    </div>
+    <button id="session-btn" class="primary" hidden>Session receipt</button>
+  </div>
+
+  <section class="hero" aria-label="Summary">
+    <p class="lede">AI agents pay a VPN node per megabyte with signed receipts that never touch the chain. Only opening and closing a channel are on-chain transactions.</p>
+    <div class="counter">
+      <span class="big" id="h-receipts">0</span><span class="lbl">off-chain payments<br>(signed receipts)</span>
+      <span class="arrow" aria-hidden="true">→</span>
+      <span class="big" id="h-txs">0</span><span class="lbl">on-chain<br>transactions</span>
+    </div>
+    <div class="saving" id="h-saving"></div>
+    <ol class="flow">
+      <li><b>Agent</b><small>has a tUSD8 budget</small></li>
+      <li><b>Open channel</b><small>1 transaction (permit, no approve)</small></li>
+      <li><b>Signed receipt per MB</b><small>off-chain, every few hundred KB</small></li>
+      <li><b>Close &amp; refund</b><small>1 transaction: node paid, rest refunded</small></li>
+    </ol>
+  </section>
+
+  <section class="stats" aria-label="Node">
+    <div class="stat"><div class="k">Node earned</div><div class="v" id="s-earned">–</div></div>
+    <div class="stat"><div class="k">Data carried</div><div class="v" id="s-data">–</div></div>
+    <div class="stat"><div class="k">Channels open / settled</div><div class="v" id="s-channels">–</div></div>
+    <div class="stat"><div class="k">Attacks blocked</div><div class="v" id="s-blocked">–</div></div>
+  </section>
+
+  <h2>Traffic and payments over time</h2>
+  <div class="chart">
+    <div class="legend"><span><i style="background:var(--accent)"></i>MB carried</span><span><i style="background:var(--ok)"></i>tUSD8 paid</span></div>
+    <svg id="chart" viewBox="0 0 800 170" role="img" aria-label="MB carried and tUSD8 paid over time"></svg>
+  </div>
+
+  <h2><span aria-hidden="true">🧑‍🔬</span> Honest research agents</h2>
+  <div class="grid" id="honest"></div>
+
+  <h2 style="color:var(--bad)"><span aria-hidden="true">⚠</span> Attackers</h2>
+  <p class="attack-intro">Each attacker uses the real client for everything except the one rule it tries to break. The node must refuse it, and the provider's loss must stay bounded.</p>
+  <div class="grid" id="attackers"></div>
+
+  <footer>Demo price 0.01 tUSD8/MB; the real price is set by each provider. Money figures on receipts come from the chain's ChannelClosed events, not from the agents.</footer>
+</main>
+
+<div id="overlay" hidden role="dialog" aria-modal="true" aria-label="Receipt">
+  <div class="receipt-wrap">
+    <div id="receipt-host"></div>
+    <div class="receipt-actions">
+      <button id="r-png">Download PNG</button>
+      <button id="r-print">Print</button>
+      <button id="r-close" class="primary">Close</button>
+    </div>
+  </div>
 </div>
-<div class="wrap">
-<table>
-  <thead><tr>
-    <th>Agent</th><th>Status</th><th class="num">Used</th><th class="num">Node billed</th>
-    <th class="num">Paid</th><th class="num">Budget</th><th>Channel</th>
-  </tr></thead>
-  <tbody id="rows"></tbody>
-</table>
-</div>
-<footer>Demo price 0.01 tUSD8/MB; the real price is set by each provider. Tx links come from the chain, not from the agents.</footer>
-<script>
-const $ = (id) => document.getElementById(id);
-const mb = (b) => (Number(b) / 1e6).toFixed(2) + " MB";
-const t8 = (base) => (Number(base) / 1e6).toFixed(4);
-const short = (h) => h ? h.slice(0, 10) + "…" : "";
-function el(tag, props = {}, ...kids) {
-  const e = document.createElement(tag);
-  for (const [k, v] of Object.entries(props)) { if (k === "class") e.className = v; else e.setAttribute(k, v); }
-  for (const k of kids) if (k != null) e.append(k instanceof Node ? k : document.createTextNode(String(k)));
-  return e;
-}
-function txLink(explorer, hash, label) {
-  if (!hash) return null;
-  return explorer ? el("a", { href: explorer + "/tx/" + hash, target: "_blank", rel: "noopener" }, label + " " + short(hash)) : el("span", { title: hash }, label + " " + short(hash));
-}
-function pill(status) {
-  const cls = status === "CUT OFF" ? "s-cut" : status === "error" ? "s-error" : status === "active" ? "s-active" : status === "settled" ? "s-settled"
-    : status === "budget used" ? "s-budget" : status === "leaving" ? "s-leaving" : status === "stopped paying" ? "s-stopped" : "s-other";
-  return el("span", { class: "pill " + cls }, status);
-}
-function render(s) {
-  $("mode").textContent = (s.mode === "testnet" ? "QDay Aevum Testnet: real transactions" : s.mode === "offline" ? "offline: anvil + mock tUSD8" : "starting…");
-  $("earned").textContent = t8(s.provider.earned) + " tUSD8";
-  $("open").textContent = s.provider.openChannels;
-  $("closed").textContent = s.provider.closedChannels;
-  const attackers = s.agents.filter((a) => a.role !== "honest");
-  $("stopped").textContent = attackers.filter((a) => a.status === "CUT OFF" || a.refused.length > 0).length + " / " + attackers.length;
-  const body = $("rows");
-  body.replaceChildren(...s.agents.map((a) => {
-    const budget = Number(a.budget) * 1e6;
-    const pct = budget ? Math.min(100, (Number(a.paid) / budget) * 100) : 0;
-    const who = el("td", {}, el("div", {}, a.name + " "), el("div", { class: "role" }, a.id + " · " + (a.role === "honest" ? "honest researcher" : "attacker: " + a.role)));
-    const st = el("td", {}, pill(a.status));
-    if (a.refused.length) {
-      const last = a.refused[a.refused.length - 1];
-      st.append(el("div", { class: "refused" }, "refused ×" + a.refused.length + ": " + last.code + (last.attempt ? " (" + last.attempt + ")" : "")));
-    }
-    for (const m of a.alerts) st.append(el("div", {}, el("span", { class: "alert" }, m)));
-    if (a.note) st.append(el("div", { class: "note" }, a.note));
-    const paid = el("td", { class: "num" }, t8(a.settledPaid ?? a.paid), el("div", { class: "bar" }, el("i", { style: "width:" + pct + "%" })));
-    const ch = el("td", {});
-    if (a.channelId) ch.append(el("div", {}, "#" + a.channelId + (a.chainState ? " · " + a.chainState : "")));
-    const o = txLink(s.explorer, a.openTx, "open"); if (o) ch.append(el("div", {}, o));
-    const c = txLink(s.explorer, a.closeTx, "close"); if (c) ch.append(el("div", {}, c));
-    if (a.settledRefund) ch.append(el("div", { class: "note" }, "refunded " + t8(a.settledRefund)));
-    return el("tr", { class: a.role === "honest" ? "honest" : "attacker" }, who, st,
-      el("td", { class: "num" }, mb(a.usedBytes)), el("td", { class: "num" }, mb(a.nodeBilledBytes)), paid, el("td", { class: "num" }, a.budget), ch);
-  }));
-}
-const es = new EventSource("/events");
-es.onmessage = (m) => render(JSON.parse(m.data));
-es.onerror = () => { $("mode").textContent = "panel connection lost; retrying…"; };
-</script>
+
+<script src="/vendor/qrcode.js"></script>
+<script src="/receipt.js"></script>
+<script src="/app.js"></script>
 </body>
 </html>

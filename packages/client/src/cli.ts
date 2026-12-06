@@ -223,7 +223,7 @@ async function finish(c: Connection, result: PayLoopResult, reporter: Reporter):
   await c.tunnel.down();
   say("tunnel down");
 
-  reporter.send({ type: "stopped", reason: result.reason, budgetUsed: result.budgetUsed, signed: result.signed, closing });
+  reporter.send({ type: "stopped", reason: result.reason, budgetUsed: result.budgetUsed, signed: result.signed, receipts: result.receipts, usedBytes: result.usedBytes, nodeBilledBytes: result.nodeBilledBytes, closing });
   if (!closing && result.signed === 0n) return refundHint(c.channelId, c.expiry, true);
   // Without an answer to goodbye the node may still be closing (for example because the deposit was
   // used up): watch the chain for a while before giving the refund hint.

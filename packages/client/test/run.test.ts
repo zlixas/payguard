@@ -7,8 +7,9 @@ test("the status endpoint answers only on its secret path, with the live numbers
   try {
     assert.match(s.url, /^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/status$/);
     assert.equal(await (await fetch(s.url)).json(), null, "no numbers before the first tick");
-    s.update({ usedBytes: 2_000_000n, nodeBilledBytes: 1_900_000n, paid: 2500n, budget: 10_000n, pricePerMB: 1000n, elapsedSec: 7 });
+    s.update({ receipts: 12, usedBytes: 2_000_000n, nodeBilledBytes: 1_900_000n, paid: 2500n, budget: 10_000n, pricePerMB: 1000n, elapsedSec: 7 });
     assert.deepEqual(await (await fetch(s.url)).json(), {
+      receipts: 12,
       usedBytes: "2000000",
       nodeBilledBytes: "1900000",
       paid: "2500",

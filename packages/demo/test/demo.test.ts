@@ -56,3 +56,34 @@ test("panel rows: an honest agent goes active, budget used, settled", () => {
   applyReport(row, { type: "settled", paidToProvider: "75000", refundedToUser: "5000" });
   assert.equal(row.status, "settled");
 });
+
+test("the vendored QR library is qrcode-generator 1.4.4 (MIT), byte for byte", async () => {
+  const { createHash } = await import("node:crypto");
+  const { readFileSync } = await import("node:fs");
+  const file = readFileSync(new URL("../src/panel/vendor/qrcode.js", import.meta.url));
+  // npm: qrcode-generator@1.4.4 package/qrcode.js (tarball integrity sha512-HM7yY8O2…C+guuw==)
+  assert.equal(createHash("sha256").update(file).digest("hex"), "18ae399f81182bc9de916e9c77b195df20cc58d6f2d55a62b085a299f1bf1780");
+  assert.match(file.toString("utf8", 0, 600), /Licensed under the MIT license/);
+});
+
+test("receipts are checked against the chain: a mismatch is reported, a match verifies", async () => {
+  const { verify } = await import("../src/panel/state.ts");
+  const row = newRow({ id: "agent-2", name: "Grace", role: "honest", budget: "0.07", paceMs: 600, topics: ["X"] });
+  assert.equal(verify(row).ok, false, "not closed yet");
+  row.reportedSigned = "67583";
+  row.chain = { deposit: "70000", paidToProvider: "67583", refundedToUser: "2417" };
+  assert.deepEqual(verify(row), { ok: true, problems: [] });
+  row.reportedSigned = "67000";
+  assert.match(verify(row).problems.join(), /agent signed 67000, chain paid 67583/);
+  row.reportedSigned = "67583";
+  row.chain.refundedToUser = "1";
+  assert.match(verify(row).problems.join(), /paid \+ refunded/);
+});
+
+test("STOP closes with the reason 'stopped by owner'", () => {
+  const row = newRow({ id: "agent-5", name: "Claude", role: "honest", budget: "0.05", paceMs: 2000, topics: ["X"] });
+  for (const e of [{ type: "opened", channelId: "4" }, { type: "ready" }, { type: "stop_requested" }, { type: "stopped", signed: "9000", receipts: 14 }]) applyReport(row, e);
+  assert.equal(row.closeReason, "stopped by owner");
+  assert.equal(row.receipts, 14);
+  assert.equal(row.reportedSigned, "9000");
+});

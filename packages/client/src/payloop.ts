@@ -7,6 +7,8 @@ import { type Tunnel } from "./tunnel.ts";
 import { type PayPolicy, type PayState, initialPayState, isOverbilled, nextReceipt } from "./usage.ts";
 
 export type LiveStatus = {
+  /** Signed receipts the node accepted so far: the off-chain payments. */
+  receipts: number;
   usedBytes: bigint;
   nodeBilledBytes: bigint;
   paid: bigint;
@@ -35,7 +37,7 @@ export type PayLoopHooks = {
   render?: boolean;
 };
 
-export type PayLoopResult = { reason: string; budgetUsed: boolean; signed: bigint };
+export type PayLoopResult = { reason: string; budgetUsed: boolean; signed: bigint; receipts: number; usedBytes: bigint; nodeBilledBytes: bigint };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -43,6 +45,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export async function payLoop(p: PayLoopInput, hooks: PayLoopHooks = {}): Promise<PayLoopResult> {
   let state: PayState = initialPayState;
   let failures = 0;
+  let receipts = 0;
   let note = "";
   let printedNote = "";
   let reason: string | undefined;
@@ -74,6 +77,7 @@ export async function payLoop(p: PayLoopInput, hooks: PayLoopHooks = {}): Promis
           const r = await sendReceipt(p.receiptUrl, p.channelId, step.amount, signature, p.tunnel.dispatcher);
           const now = await p.tunnel.used();
           state = { signedAmount: r.acceptedAmount, signedAtBytes: usedBytes, nodeBilledBytes: r.billedBytes, usedAtNodeReport: now };
+          receipts++;
           failures = 0;
           note = "";
           if (isOverbilled(r.billedBytes, now)) reason = `the node billed ${mb(r.billedBytes)}, more than the ${mb(now)} we can have used`;
@@ -91,7 +95,7 @@ export async function payLoop(p: PayLoopInput, hooks: PayLoopHooks = {}): Promis
         else hooks.onReady?.();
       }
       reason ??= hooks.stopReason?.();
-      const live = { usedBytes, nodeBilledBytes: state.nodeBilledBytes, paid: state.signedAmount, budget: p.policy.deposit, pricePerMB: p.policy.pricePerMB, elapsedSec: elapsed() };
+      const live = { receipts, usedBytes, nodeBilledBytes: state.nodeBilledBytes, paid: state.signedAmount, budget: p.policy.deposit, pricePerMB: p.policy.pricePerMB, elapsedSec: elapsed() };
       hooks.onStatus?.(live);
       if (hooks.render !== false) redraw(statusLine({ ...live, note }));
       else if (note && note !== printedNote) console.log(`[payguard] ${note}`);
@@ -101,5 +105,6 @@ export async function payLoop(p: PayLoopInput, hooks: PayLoopHooks = {}): Promis
   } finally {
     process.off("SIGINT", onSigint);
   }
-  return { reason: reason!, budgetUsed, signed: state.signedAmount };
+  const usedBytes = await p.tunnel.used().catch(() => state.usedAtNodeReport);
+  return { reason: reason!, budgetUsed, signed: state.signedAmount, receipts, usedBytes, nodeBilledBytes: state.nodeBilledBytes };
 }

@@ -76,13 +76,13 @@ async function browse(c: Connected, spec: AgentSpec, mode: "offline" | "testnet"
   return "stopped";
 }
 
-async function status(c: Connected, reporter: Reporter, paid: bigint, nodeBilledBytes: bigint) {
+async function status(c: Connected, reporter: Reporter, paid: bigint, nodeBilledBytes: bigint, receipts = 0) {
   const usedBytes = await c.tunnel.used().catch(() => 0n);
-  reporter.status({ channelId: c.channelId, usedBytes, nodeBilledBytes, paid, budget: c.budget, pricePerMB: c.s.pricePerMB });
+  reporter.status({ channelId: c.channelId, receipts, usedBytes, nodeBilledBytes, paid, budget: c.budget, pricePerMB: c.s.pricePerMB });
   return usedBytes;
 }
 
-async function settle(c: Connected, reporter: Reporter, signed: bigint, reason: string) {
+async function settle(c: Connected, reporter: Reporter, signed: bigint, reason: string, receipts: number) {
   let closing = false;
   try {
     closing = (await sayGoodbye(c.s.receiptUrl, c.tunnel.dispatcher)).closing;
@@ -90,7 +90,7 @@ async function settle(c: Connected, reporter: Reporter, signed: bigint, reason: 
     // cut off: the node settles before expiry with the latest valid receipt it holds
   }
   await c.tunnel.down();
-  reporter.send({ type: "stopped", reason, signed, closing });
+  reporter.send({ type: "stopped", reason, signed, receipts, closing });
   if (!closing) return;
   const settled = await c.vault.waitSettled(c.channelId, 5 * 60_000);
   if (settled?.kind === "closed") {
@@ -166,15 +166,15 @@ export async function nopay(spec: AgentSpec, mode: "offline" | "testnet", keysto
       stopReason: () => (lastUsed >= (MB * 3n) / 2n ? "stops paying on purpose" : undefined),
     },
   );
-  reporter.send({ type: "stopped_paying", signed: honest.signed, usedBytes: lastUsed });
+  reporter.send({ type: "stopped_paying", signed: honest.signed, receipts: honest.receipts, usedBytes: lastUsed });
 
   // ...then keeps using the tunnel without paying, until the node cuts it off.
   while (!cutOff) {
-    await status(c, reporter, honest.signed, 0n);
+    await status(c, reporter, honest.signed, 0n, honest.receipts);
     await sleep(500);
   }
-  const used = await status(c, reporter, honest.signed, 0n);
-  reporter.send({ type: "cut_off", usedBytes: used, paid: honest.signed, note: "the node keeps the last valid receipt and settles with it" });
+  const used = await status(c, reporter, honest.signed, 0n, honest.receipts);
+  reporter.send({ type: "cut_off", usedBytes: used, paid: honest.signed, receipts: honest.receipts, note: "the node keeps the last valid receipt and settles with it" });
 
   // Reconnecting without a receipt that covers the debt must be refused.
   try {
@@ -233,5 +233,6 @@ export async function twokeys(spec: AgentSpec, mode: "offline" | "testnet", keys
   );
   stopBrowsing = true;
   await browsing;
-  await settle(c, reporter, result.signed, result.reason);
+  reporter.send({ type: "status", channelId: c.channelId, receipts: result.receipts, usedBytes: result.usedBytes, nodeBilledBytes: result.nodeBilledBytes, paid: result.signed });
+  await settle(c, reporter, result.signed, result.reason, result.receipts);
 }
