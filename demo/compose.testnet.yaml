@@ -1,0 +1,47 @@
+# Testnet mode: QDay Aevum Testnet, the deployed ChannelVault and real tUSD8. Real transactions:
+# each agent opens its channel (one transaction) and the node closes it (one transaction).
+# Fund first with packages/demo/src/fund.ts; demo/up.sh testnet checks and asks before starting.
+secrets:
+  demo_node_password: { file: ./secrets/demo-node.pass }
+  agents_password: { file: ./secrets/agents.pass }
+
+x-wallets: &wallets
+  volumes: ["shared:/shared:ro", "./.wallets:/wallets:ro"]
+  secrets: [agents_password]
+
+services:
+  setup:
+    image: payguard-demo:local
+    pull_policy: never
+    command: ["node", "/app/packages/demo/src/setup-testnet.ts"]
+    volumes: ["shared:/shared", "./.wallets:/wallets:ro"]
+    secrets: [agents_password]
+    environment:
+      DEMO_NODE_ADDRESS: ${DEMO_NODE_ADDRESS:?set DEMO_NODE_ADDRESS}
+    restart: "no"
+    networks:
+      demo: { ipv4_address: 198.18.0.4 }
+
+  provider:
+    environment:
+      NODE_KEYSTORE: /run/keystores/demo-node
+      NODE_PASSWORD_FILE: /run/secrets/demo_node_password
+      DEMO_NODE_ADDRESS: ${DEMO_NODE_ADDRESS:?set DEMO_NODE_ADDRESS}
+    volumes: ["shared:/shared", "provider-state:/state", "${HOME}/.foundry/keystores/demo-node:/run/keystores/demo-node:ro"]
+    secrets: [demo_node_password]
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+      library:
+        condition: service_started
+
+  agent-1:  { <<: *wallets, environment: { AGENT_ID: agent-1,  HOME: /tmp, AGENT_KEYSTORE_DIR: /wallets, AGENT_PASSWORD_FILE: /run/secrets/agents_password } }
+  agent-2:  { <<: *wallets, environment: { AGENT_ID: agent-2,  HOME: /tmp, AGENT_KEYSTORE_DIR: /wallets, AGENT_PASSWORD_FILE: /run/secrets/agents_password } }
+  agent-3:  { <<: *wallets, environment: { AGENT_ID: agent-3,  HOME: /tmp, AGENT_KEYSTORE_DIR: /wallets, AGENT_PASSWORD_FILE: /run/secrets/agents_password } }
+  agent-4:  { <<: *wallets, environment: { AGENT_ID: agent-4,  HOME: /tmp, AGENT_KEYSTORE_DIR: /wallets, AGENT_PASSWORD_FILE: /run/secrets/agents_password } }
+  agent-5:  { <<: *wallets, environment: { AGENT_ID: agent-5,  HOME: /tmp, AGENT_KEYSTORE_DIR: /wallets, AGENT_PASSWORD_FILE: /run/secrets/agents_password } }
+  agent-6:  { <<: *wallets, environment: { AGENT_ID: agent-6,  HOME: /tmp, AGENT_KEYSTORE_DIR: /wallets, AGENT_PASSWORD_FILE: /run/secrets/agents_password } }
+  agent-7:  { <<: *wallets, environment: { AGENT_ID: agent-7,  HOME: /tmp, AGENT_KEYSTORE_DIR: /wallets, AGENT_PASSWORD_FILE: /run/secrets/agents_password } }
+  agent-8:  { <<: *wallets, environment: { AGENT_ID: agent-8,  HOME: /tmp, AGENT_KEYSTORE_DIR: /wallets, AGENT_PASSWORD_FILE: /run/secrets/agents_password } }
+  agent-9:  { <<: *wallets, environment: { AGENT_ID: agent-9,  HOME: /tmp, AGENT_KEYSTORE_DIR: /wallets, AGENT_PASSWORD_FILE: /run/secrets/agents_password } }
+  agent-10: { <<: *wallets, environment: { AGENT_ID: agent-10, HOME: /tmp, AGENT_KEYSTORE_DIR: /wallets, AGENT_PASSWORD_FILE: /run/secrets/agents_password } }

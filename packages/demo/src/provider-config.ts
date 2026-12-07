@@ -15,6 +15,11 @@ if (!wgPublicKey || !isWgKey(wgPublicKey) || !keystorePath || !passwordFile) {
 const state = process.env.DEMO_STATE ?? "/state";
 const d = readJson<DemoDeployment>(files.deployment);
 const provider = privateKeyToAccount(decryptKeystore(readFileSync(keystorePath, "utf8"), readPasswordFile(passwordFile))).address;
+const expected = process.env.DEMO_NODE_ADDRESS;
+if (expected && expected.toLowerCase() !== provider.toLowerCase()) {
+  console.error(`[provider] the keystore unlocks ${provider}, but DEMO_NODE_ADDRESS is ${expected}`);
+  process.exit(1);
+}
 
 const config = {
   chainId: d.chainId,

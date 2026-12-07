@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Starts the PayGuard demo:   demo/up.sh offline   (anvil + mock tUSD8, no real transactions)
-#                             demo/up.sh testnet   (QDay Aevum Testnet; asks before any transaction)
+#                             demo/up.sh testnet   (QDay Aevum Testnet; asks before starting)
 # Then open http://127.0.0.1:8080. Stop with: demo/down.sh
 set -euo pipefail
 MODE="${1:-}"
@@ -19,6 +19,22 @@ export PANEL_PORT
 if lsof -nP -iTCP:"$PANEL_PORT" -sTCP:LISTEN >/dev/null 2>&1; then
   echo "port $PANEL_PORT is in use; run with another one, e.g.: PANEL_PORT=8088 demo/up.sh $MODE" >&2
   exit 1
+fi
+
+if [[ "$MODE" == testnet ]]; then
+  export DEMO_NODE_ADDRESS="${DEMO_NODE_ADDRESS:-0x2Da8D0Cc0B9a44AC9Fa4c098508D59F6C704EE84}"
+  for f in demo/secrets/demo-node.pass demo/secrets/agents.pass "$HOME/.foundry/keystores/demo-node"; do
+    [[ -s "$f" ]] || { echo "missing $f (see docs/DEMO.md: Testnet mode)" >&2; exit 1; }
+  done
+  [[ "$(ls demo/.wallets/agent-*.json 2>/dev/null | wc -l)" -ge 10 ]] || { echo "no agent wallets: node packages/demo/src/wallets.ts" >&2; exit 1; }
+  echo "This run sends REAL transactions on QDay Aevum Testnet:"
+  echo "  - each of the 10 agents opens a channel (1 transaction each, from its own funded wallet);"
+  echo "  - the demo node $DEMO_NODE_ADDRESS closes them (1 transaction each)."
+  echo "Funding is separate and already done (node packages/demo/src/fund.ts)."
+  if [[ "${2:-}" != "--yes" ]]; then
+    read -rp 'Start? Type "yes": ' answer
+    [[ "$answer" == yes ]] || { echo "Nothing started."; exit 0; }
+  fi
 fi
 
 echo "==> building payguard-demo:local"

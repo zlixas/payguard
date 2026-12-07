@@ -86,7 +86,11 @@ export function topicUrl(mode: DemoDeployment["mode"], topic: string): string {
   return mode === "offline" ? `http://${IP.library}/wiki/${topic}` : `https://en.wikipedia.org/wiki/${topic}`;
 }
 
-/** The exit check: offline, the corpus server answers /cdn-cgi/trace like Cloudflare does. */
-export function exitUrl(mode: DemoDeployment["mode"]): string | undefined {
-  return mode === "offline" ? `http://${IP.library}/cdn-cgi/trace` : undefined;
+/**
+ * The exit check, in both modes: the corpus server answers /cdn-cgi/trace like Cloudflare does and
+ * sees the node's address. On testnet the node shares this machine's internet connection, so a public
+ * trace would show the machine's address, not the node's.
+ */
+export function exitUrl(_mode: DemoDeployment["mode"]): string {
+  return `http://${IP.library}/cdn-cgi/trace`;
 }

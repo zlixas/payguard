@@ -14,17 +14,6 @@ services:
       timeout: 2s
       retries: 60
 
-  library:
-    image: payguard-demo:local
-    pull_policy: never
-    command: ["node", "/app/packages/demo/src/library.ts"]
-    read_only: true
-    cap_drop: [ALL]
-    cap_add: [NET_BIND_SERVICE]
-    security_opt: ["no-new-privileges:true"]
-    networks:
-      demo: { ipv4_address: 198.18.0.20 }
-
   setup:
     image: payguard-demo:local
     pull_policy: never

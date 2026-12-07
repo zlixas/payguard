@@ -32,12 +32,12 @@ async function main() {
   await waitForFile(files.node);
   await nodeReady();
   const d = readJson<DemoDeployment>(files.deployment);
-  const keystore = process.env.AGENT_KEYSTORE ?? `${files.keys}/${spec!.id}.json`;
+  const keystore = `${process.env.AGENT_KEYSTORE_DIR ?? files.keys}/${spec!.id}.json`;
   const passwordFile = process.env.AGENT_PASSWORD_FILE ?? `${files.keys}/password`;
   const token = readFileSync(`${files.keys}/report-token`, "utf8").trim();
   process.env.PAYGUARD_REPORT_TOKEN = token;
   const exit = exitUrl(d.mode);
-  if (exit) process.env.PAYGUARD_EXIT_URL = exit;
+  process.env.PAYGUARD_EXIT_URL = exit;
   // Attackers have no CLI output of their own: their reports double as their log.
   const echo = (e: Record<string, unknown>) => {
     const { type, ...rest } = e;
@@ -79,7 +79,7 @@ async function main() {
       AGENT_NAME: `${spec!.name}`,
       AGENT_URLS: spec!.topics.map((t) => topicUrl(d.mode, t)).join(","),
       AGENT_PACE_MS: String(spec!.paceMs),
-      ...(exit ? { AGENT_EXIT_URL: exit } : {}),
+      AGENT_EXIT_URL: exit,
     },
   });
   // The panel's STOP button: payguard run treats SIGINT like Ctrl+C (goodbye, close, refund).
