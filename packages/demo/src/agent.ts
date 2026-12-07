@@ -32,7 +32,7 @@ async function main() {
   await waitForFile(files.node);
   await nodeReady();
   const d = readJson<DemoDeployment>(files.deployment);
-  const keystore = `${process.env.AGENT_KEYSTORE_DIR ?? files.keys}/${spec!.id}.json`;
+  const keystore = process.env.AGENT_KEYSTORE ?? `${files.keys}/${spec!.id}.json`;
   const passwordFile = process.env.AGENT_PASSWORD_FILE ?? `${files.keys}/password`;
   const token = readFileSync(`${files.keys}/report-token`, "utf8").trim();
   process.env.PAYGUARD_REPORT_TOKEN = token;

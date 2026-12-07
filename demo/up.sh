@@ -23,10 +23,10 @@ fi
 
 if [[ "$MODE" == testnet ]]; then
   export DEMO_NODE_ADDRESS="${DEMO_NODE_ADDRESS:-0x2Da8D0Cc0B9a44AC9Fa4c098508D59F6C704EE84}"
-  for f in demo/secrets/demo-node.pass demo/secrets/agents.pass "$HOME/.foundry/keystores/demo-node"; do
+  for f in demo/secrets/demo-node.pass demo/.wallets/addresses.json "$HOME/.foundry/keystores/demo-node"; do
     [[ -s "$f" ]] || { echo "missing $f (see docs/DEMO.md: Testnet mode)" >&2; exit 1; }
   done
-  [[ "$(ls demo/.wallets/agent-*.json 2>/dev/null | wc -l)" -ge 10 ]] || { echo "no agent wallets: node packages/demo/src/wallets.ts" >&2; exit 1; }
+  [[ "$(ls demo/.wallets/agent-*.json demo/secrets/agent-*.pass 2>/dev/null | wc -l)" -ge 20 ]] || { echo "no agent wallets: node packages/demo/src/wallets.ts" >&2; exit 1; }
   echo "This run sends REAL transactions on QDay Aevum Testnet:"
   echo "  - each of the 10 agents opens a channel (1 transaction each, from its own funded wallet);"
   echo "  - the demo node $DEMO_NODE_ADDRESS closes them (1 transaction each)."

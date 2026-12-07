@@ -4,14 +4,13 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createPublicClient, erc20Abi, formatEther, formatUnits, getAddress, http, parseEther, parseUnits } from "viem";
-import { privateKeyToAccount } from "viem/accounts";
-import { aevumTestnet, aevumTestnetDeployment, channelVaultAbi, decryptKeystore, readPasswordFile } from "@payguard/protocol";
+import { aevumTestnet, aevumTestnetDeployment, channelVaultAbi } from "@payguard/protocol";
 import { type DemoDeployment, files, loadRoster } from "./common.ts";
 
 const PROVIDER = getAddress(process.env.SWEEP_TO ?? "0x1CDf3FEF634C1c1607d8B7Fd7C373DA8Ef1EC236");
 const DEMO_NODE = getAddress(process.env.DEMO_NODE_ADDRESS ?? "");
-const WALLETS = process.env.AGENT_KEYSTORE_DIR ?? "/wallets";
-const PASSWORD = process.env.AGENT_PASSWORD_FILE ?? "/run/secrets/agents_password";
+/** Public addresses only: this container never sees an agent's key. */
+const ADDRESSES = process.env.AGENT_ADDRESSES ?? "/run/addresses.json";
 
 async function main() {
   const pub = createPublicClient({ chain: aevumTestnet, transport: http() });
@@ -19,10 +18,10 @@ async function main() {
   if ((await pub.getChainId()) !== d.chainId) throw new Error("the RPC is not QDay Aevum Testnet");
   if (getAddress(await pub.readContract({ address: d.vault, abi: channelVaultAbi, functionName: "token" })) !== getAddress(d.token)) throw new Error("the vault is not bound to tUSD8");
 
-  const password = readPasswordFile(PASSWORD);
+  const addresses = JSON.parse(readFileSync(ADDRESSES, "utf8")) as Record<string, `0x${string}`>;
   const missing: string[] = [];
   for (const a of loadRoster().agents) {
-    const address = privateKeyToAccount(decryptKeystore(readFileSync(`${WALLETS}/${a.id}.json`, "utf8"), password)).address;
+    const address = getAddress(addresses[a.id] ?? "");
     const [tusd, native] = await Promise.all([
       pub.readContract({ address: d.token, abi: erc20Abi, functionName: "balanceOf", args: [address] }),
       pub.getBalance({ address }),
