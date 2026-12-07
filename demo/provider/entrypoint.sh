@@ -29,12 +29,18 @@ WG_PUBLIC_KEY="$(wg show wg0 public-key)"
 # ---------------------------------------------------------------- firewall: the production template
 WAN_IF="$(ip -4 route show default | awk '{print $5; exit}')"
 PEER_KBYTES=1250
+# In a container the template must not `flush ruleset`: that would also delete Docker's own NAT rules
+# for its embedded DNS (127.0.0.11), and the node could no longer resolve the RPC's name. So the demo
+# loads the same rules into tables of its own and leaves Docker's alone.
 sed -e "s|@WAN_IF@|$WAN_IF|g" -e "s|@WG_PORT@|51820|g" \
     -e "s|@PEER_KBYTES@|$PEER_KBYTES|g" -e "s|@PEER_BURST_KBYTES@|256|g" \
+    -e '/^flush ruleset/d' -e 's/^table inet filter/table inet payguard/' -e 's/^table ip nat/table ip payguard_nat/' \
     /app/deploy/nftables.conf.in > "$STATE/nftables.conf"
+nft delete table inet payguard 2>/dev/null || true
+nft delete table ip payguard_nat 2>/dev/null || true
 nft -f "$STATE/nftables.conf"
 # Demo only: on a server Caddy serves the API on 443; here agents call port 7000 on the compose network.
-nft insert rule inet filter input iifname "$WAN_IF" tcp dport 7000 accept
+nft insert rule inet payguard input iifname "$WAN_IF" tcp dport 7000 accept
 echo "[provider] firewall loaded (WAN $WAN_IF, ${PEER_KBYTES} kbytes/s per peer)"
 
 # ---------------------------------------------------------------- config, pin, daemon
