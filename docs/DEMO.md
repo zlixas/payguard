@@ -52,9 +52,19 @@ compose network 198.18.0.0/24
 
 ## Testnet mode
 
-Testnet mode is in progress. It will use:
-- a separate `demo-node` wallet as the provider, so the demo never touches the public node's wallet or nonces;
-- ten throwaway agent wallets, funded from `provider` with small amounts (under 1 tUSD8 in total);
-- keystores mounted read-only, and passwords as Docker secrets.
+Testnet mode runs the same demo with real transactions on QDay Aevum Testnet. The provider is a separate
+`demo-node` wallet, so the demo never touches the public node's wallet or nonces. Each agent gets its
+own throwaway wallet; every container sees only its own keystore (mounted read-only) and its own
+password (a Docker secret). Every step that sends a transaction prints its plan first and asks for "yes".
 
-Every transaction is shown as a plan first and needs confirmation.
+1. `node packages/demo/src/wallets.ts` creates the ten agent wallets (sends nothing).
+2. `node packages/demo/src/fund.ts` shows the funding plan, and `--send` funds the agents and the demo
+   node from `provider` (0.53 tUSD8 and 0.04 tQDAY at the demo settings).
+3. `./demo/up.sh testnet` starts the run. The panel is at http://127.0.0.1:8080.
+4. Leave the stack up until the node has closed every channel it holds a receipt for. It does this
+   15 minutes before the channel expires (about 45 minutes after the start).
+5. `./demo/down.sh`, then `node packages/demo/src/collect.ts` shows what is left, and `--send`
+   returns it all to `provider`. It first refunds expired channels with each agent's own key, then
+   sends the tUSD8, then the tQDAY.
+
+The first real run is recorded in [TESTNET-RUN.md](TESTNET-RUN.md).
