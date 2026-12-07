@@ -84,10 +84,13 @@ async function main() {
 
   console.log(`Collecting to provider ${PROVIDER}. Chain time ${clock(now)}, gas price ${formatUnits(gasPrice, 9)} gwei.\n`);
   const refunds = channels.filter((c) => ours.has(c.user) && c.expiry <= now);
-  const waiting = channels.filter((c) => c.expiry > now);
+  // Only our own agents' channels hold the run back. Anyone can open a channel to the demo node; such a
+  // channel is shown but never blocks the clean-up (its deposit is not ours to collect).
+  const waiting = channels.filter((c) => ours.has(c.user) && c.expiry > now);
   for (const c of channels) {
-    const user = list.find((w) => w.address === c.user)?.who ?? c.user;
-    if (c.expiry <= now) console.log(`  channel #${c.id} (${user}): open and expired: refund ${formatUnits(c.deposit, 6)} tUSD8 to the agent, signed by its own key`);
+    const user = list.find((w) => w.address === c.user)?.who;
+    if (!user) console.log(`  channel #${c.id} (user ${c.user}, not a demo agent) to the demo node: ignored`);
+    else if (c.expiry <= now) console.log(`  channel #${c.id} (${user}): open and expired: refund ${formatUnits(c.deposit, 6)} tUSD8 to the agent, signed by its own key`);
     else console.log(`  channel #${c.id} (${user}): open until ${clock(c.expiry)}: the node may still close it; the refund is possible only after that`);
   }
   if (!channels.length) console.log("  no open channels");
