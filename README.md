@@ -25,6 +25,14 @@ during the session (plus one later close by the node), 45.27 MB carried, and 3 o
 The same payments as token transfers would have used ≈2.7× the gas. Details:
 [Testnet run](#testnet-run).
 
+## Why QDay
+
+Payments settle on QDay, a post-quantum-oriented chain that stays EVM compatible, so a standard
+Solidity contract and standard tooling are all PayGuard needs. Agents pay often and in small amounts;
+at about 1 gwei, opening and closing a channel costs a fraction of a cent in tQDAY, and everything in
+between stays off chain. Today the receipts are signed with EIP-712 / ECDSA, because that is what the
+EVM can verify; post-quantum receipts are on the [roadmap](#roadmap-and-business-model).
+
 ## How it works
 
 ```mermaid
@@ -58,7 +66,7 @@ Needs Docker (Docker Desktop, colima or OrbStack) with about 2 CPUs and 4 GB of 
 ```bash
 git clone https://github.com/zlixas/payguard && cd payguard
 ./demo/up.sh offline          # builds the image, starts a local chain, one node, 10 agents, the panel
-open http://127.0.0.1:8080    # the live panel (PANEL_PORT=8088 ./demo/up.sh offline if 8080 is taken)
+# then open http://127.0.0.1:8080 in a browser (if 8080 is taken: PANEL_PORT=8088 ./demo/up.sh offline)
 ./demo/down.sh                # stop and delete everything
 ```
 
@@ -213,6 +221,7 @@ Errors → 4xx { "error": "bad_signature" | "debt_unpaid" | "channel_bound_to_ot
 | Demo node (provider in the testnet run) | [`0x2Da8D0Cc0B9a44AC9Fa4c098508D59F6C704EE84`](https://explorer-test.qday.info/address/0x2Da8D0Cc0B9a44AC9Fa4c098508D59F6C704EE84) |
 | Deploy tx | [`0xb38474e2…39ebab3f`](https://explorer-test.qday.info/tx/0xb38474e230759a037354dd534ed640c44682d80901a68c0f4840b59b39ebab3f) (block 3568366) |
 | Deployed commit | [`4cb2fc6`](https://github.com/zlixas/payguard/tree/4cb2fc6f27e0f9ec9d576ecfddb3e93c7b5b7a06/contracts/src/ChannelVault.sol); the source is unchanged since |
+| Source verified on explorer (Exact Match) | [explorer-test.qday.info/…/0x5fCd…6cc6?tab=contract](https://explorer-test.qday.info/address/0x5fCdAB157513586c3F9eD50d47dE53D5F7096cc6?tab=contract) |
 | Compiler | solc 0.8.28, optimizer 200 runs, `evm_version = "shanghai"` |
 
 **Bytecode proof.** A fork test rebuilds the vault from this source and compares it with the chain. It
@@ -234,7 +243,7 @@ Before the demo, [`SmokeTest.s.sol`](contracts/script/SmokeTest.s.sol) ran the f
 ## Known constraints
 
 - **Demo price:** the demo runs at 0.01 tUSD8/MB so a few minutes move visible money; the public node charged 0.001 tUSD8/MB, and each provider sets its own.
-- **Explorer verification:** the starter kit lists contract verification as "not working yet". A Blockscout verification of ChannelVault did go through on 7 Dec 2026 and the explorer now shows its source, but the bytecode proof above is the one to rely on: it is reproducible and does not depend on the explorer.
+- **Explorer verification:** the starter kit says it is "not working yet", but ChannelVault is verified; the bytecode proof above can also be reproduced independently.
 - **ERC-8004:** the QDay ERC-8004 identity registry is closed for this challenge, so providers are pinned by address and WireGuard key in the client instead of an on-chain identity.
 - **One node per channel, one provider per run:** there is no node directory or reputation yet.
 - **macOS reference client:** the client is tested on macOS; Linux agents run it in the Docker demo. `--full-tunnel` needs sudo and wireguard-tools.
@@ -249,7 +258,10 @@ Before the demo, [`SmokeTest.s.sol`](contracts/script/SmokeTest.s.sol) ran the f
 3. Provider identity on ERC-8004 once the registry opens; reputation from settled channels.
 4. Linux and mobile clients; an SDK so any agent framework can buy bandwidth with one call.
 5. The same channel for other metered services (API calls, compute, storage).
-6. External audit of `ChannelVault`, then mainnet tUSD8.
+6. ML-DSA-signed receipts once QDay's post-quantum signature support reaches the EVM.
+7. A WireGuard preshared key agreed with ML-KEM, so recorded tunnel traffic stays private against a
+   future quantum attacker (building on [easylock](https://github.com/zlixas/easylock)'s ML-KEM).
+8. External audit of `ChannelVault`, then mainnet tUSD8.
 
 **Business model.** Providers set their own price per MB and keep what they earn; PayGuard takes no cut
 on chain. Revenue comes from around the protocol: a curated node directory (listing fee or a small
