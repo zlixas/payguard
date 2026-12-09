@@ -4,7 +4,7 @@
 
 ![PayGuard panel during the testnet run: 153 off-chain payments, 18 on-chain transactions](docs/img/testnet-panel.png)
 
-🎬 **Demo video:** _link coming soon_ · Aevum Builder Challenge #1 · chainId 44005 · MIT licensed
+🎬 **Demo video:** [youtu.be/nH89oN_nffc](https://youtu.be/nH89oN_nffc) · Aevum Builder Challenge #1 · chainId 44005 · MIT licensed
 
 ---
 
