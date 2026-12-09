@@ -11,6 +11,10 @@ open http://127.0.0.1:8080          # PANEL_PORT=8088 demo/up.sh offline if 8080
 demo/down.sh offline                # stop and delete the run's volumes
 ```
 
+With `--wait` (`demo/up.sh offline --wait`), the chain, the node and the panel start first and the
+agents start when you press Enter, so the panel can be watched or recorded from the first moment.
+Claude is the slow, longer-budget agent on purpose: it is the one to try **STOP** on.
+
 `demo/up.sh testnet` runs the same network on QDay Aevum Testnet with real transactions. It shows a
 funding plan and asks before sending anything (see [Testnet mode](#testnet-mode)).
 

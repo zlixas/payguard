@@ -5,7 +5,7 @@
     { "id": "agent-2", "name": "Grace", "role": "honest", "budget": "0.07", "paceMs": 600, "topics": ["WireGuard", "Virtual_private_network", "Curve25519", "ChaCha20-Poly1305"] },
     { "id": "agent-3", "name": "Alan", "role": "honest", "budget": "0.06", "paceMs": 1200, "topics": ["Post-quantum_cryptography", "Lattice-based_cryptography", "Kyber", "Dilithium"] },
     { "id": "agent-4", "name": "Barbara", "role": "honest", "budget": "0.06", "paceMs": 400, "topics": ["Ethereum", "Smart_contract", "ERC-20", "EIP-712"] },
-    { "id": "agent-5", "name": "Claude", "role": "honest", "budget": "0.05", "paceMs": 2000, "topics": ["Byzantine_fault", "Consensus_(computer_science)", "Proof_of_stake"] },
+    { "id": "agent-5", "name": "Claude", "role": "honest", "budget": "0.10", "paceMs": 4000, "topics": ["Byzantine_fault", "Consensus_(computer_science)", "Proof_of_stake"] },
     { "id": "agent-6", "name": "Edsger", "role": "honest", "budget": "0.05", "paceMs": 900, "topics": ["Zero-knowledge_proof", "Elliptic-curve_cryptography", "Digital_signature"] },
     { "id": "agent-7", "name": "Hedy", "role": "honest", "budget": "0.05", "paceMs": 300, "topics": ["Bandwidth_(computing)", "Traffic_shaping", "Token_bucket", "Network_address_translation"] },
     { "id": "agent-8", "name": "Mallory", "role": "forged", "budget": "0.03", "paceMs": 200, "topics": ["Forgery", "Digital_signature"] },

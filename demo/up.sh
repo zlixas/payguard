@@ -1,13 +1,25 @@
 #!/usr/bin/env bash
 # Starts the PayGuard demo:   demo/up.sh offline   (anvil + mock tUSD8, no real transactions)
 #                             demo/up.sh testnet   (QDay Aevum Testnet; asks before starting)
+# Options: --wait  start the node and the panel first; the agents start when you press Enter
+#          --yes   (testnet) skip the confirmation
 # Then open http://127.0.0.1:8080. Stop with: demo/down.sh
 set -euo pipefail
 MODE="${1:-}"
 if [[ "$MODE" != offline && "$MODE" != testnet ]]; then
-  echo "usage: demo/up.sh offline|testnet" >&2
+  echo "usage: demo/up.sh offline|testnet [--wait] [--yes]" >&2
   exit 2
 fi
+shift
+YES=0
+WAIT=0
+for arg in "$@"; do
+  case "$arg" in
+    --yes) YES=1 ;;
+    --wait) WAIT=1 ;;
+    *) echo "unknown option: $arg" >&2; exit 2 ;;
+  esac
+done
 cd "$(dirname "$0")/.."
 COMPOSE=(docker compose -f demo/compose.yaml -f "demo/compose.$MODE.yaml")
 
@@ -31,7 +43,7 @@ if [[ "$MODE" == testnet ]]; then
   echo "  - each of the 10 agents opens a channel (1 transaction each, from its own funded wallet);"
   echo "  - the demo node $DEMO_NODE_ADDRESS closes them (1 transaction each)."
   echo "Funding is separate and already done (node packages/demo/src/fund.ts)."
-  if [[ "${2:-}" != "--yes" ]]; then
+  if [[ "$YES" != 1 ]]; then
     read -rp 'Start? Type "yes": ' answer
     [[ "$answer" == yes ]] || { echo "Nothing started."; exit 0; }
   fi
@@ -43,8 +55,31 @@ docker build -q -t payguard-demo:local -f demo/Dockerfile . >/dev/null
 echo "==> fresh start (the shared volume holds this run's keys and addresses only)"
 "${COMPOSE[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
 
-echo "==> starting ($MODE)"
-"${COMPOSE[@]}" up -d
+if [[ "$WAIT" == 1 ]]; then
+  echo "==> starting the chain, the node and the panel ($MODE); agents wait for you"
+  BASE=($("${COMPOSE[@]}" config --services | grep -v '^agent-'))
+  "${COMPOSE[@]}" up -d "${BASE[@]}"
+  printf "==> waiting for the node"
+  until [[ "$("${COMPOSE[@]}" ps --format '{{.Health}}' provider 2>/dev/null)" == healthy ]]; do
+    if [[ "$("${COMPOSE[@]}" ps -a --format '{{.State}}' provider 2>/dev/null)" == exited ]]; then
+      echo; echo "the node stopped; see: ${COMPOSE[*]} logs provider" >&2; exit 1
+    fi
+    printf "."; sleep 2
+  done
+  until curl -fsS --noproxy '*' -m 3 "http://127.0.0.1:$PANEL_PORT/api/snapshot" 2>/dev/null | grep -q '"address":"0x'; do printf "."; sleep 1; done
+  echo
+  echo
+  echo "panel is ready: http://127.0.0.1:$PANEL_PORT"
+  read -rp "Press Enter to start the agents... " _
+  # Only the agents: a plain `up` would re-run the one-shot setup, which rewrites this run's deployment
+  # and report token under the node and the panel that are already running.
+  AGENTS=($("${COMPOSE[@]}" config --services | grep '^agent-'))
+  echo "==> starting the agents"
+  "${COMPOSE[@]}" up -d --no-deps "${AGENTS[@]}"
+else
+  echo "==> starting ($MODE)"
+  "${COMPOSE[@]}" up -d
+fi
 echo
 echo "panel:   http://127.0.0.1:$PANEL_PORT"
 echo "logs:    ${COMPOSE[*]} logs -f provider agent-1 agent-8"

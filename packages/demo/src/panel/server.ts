@@ -22,7 +22,14 @@ const series: Array<{ t: number; mb: number; paid: number }> = [];
 const pendingStops = new Set<string>();
 /** ChannelOpened events seen before the agent's report named its address; applied once it does. */
 const pendingOpens = new Map<string, (row: AgentRow) => Promise<void>>();
-const startedAt = Date.now();
+/**
+ * The session starts with the first agent report, not when the panel starts: with `up.sh --wait` the
+ * panel is up (and recorded) before any agent runs, and the clock and chart should not count that wait.
+ */
+let startedAt = Date.now();
+let sessionStarted = false;
+/** The node's tUSD8 balance before this session: earnings are measured from it, not from zero. */
+let earnedBase: bigint | undefined;
 let deployment: DemoDeployment | undefined;
 let token = "";
 
@@ -105,6 +112,11 @@ createServer(async (req, res) => {
       const event = JSON.parse(await body(req)) as Record<string, unknown>;
       const row = rows.get(String(event.id));
       if (row) {
+        if (!sessionStarted) {
+          sessionStarted = true;
+          startedAt = Date.now();
+          series.length = 0;
+        }
         applyReport(row, event);
         if (typeof event.user === "string") {
           const user = event.user.toLowerCase();
@@ -234,7 +246,10 @@ async function watchChain(): Promise<void> {
         from = to + 1n;
       }
       if (provider.address) {
-        provider.earned = (await client.readContract({ address: tokenAddress, abi: erc20Abi, functionName: "balanceOf", args: [provider.address as Address] })).toString();
+        const balance = await client.readContract({ address: tokenAddress, abi: erc20Abi, functionName: "balanceOf", args: [provider.address as Address] });
+        // A node wallet reused from an earlier run still holds that run's earnings.
+        earnedBase ??= balance;
+        provider.earned = (balance - earnedBase).toString();
       }
       // What paying each receipt as its own token transfer would cost, measured on this chain.
       if (!chainStats.transferGasMeasured) {
@@ -249,7 +264,7 @@ async function watchChain(): Promise<void> {
         }
       }
       const agents = [...rows.values()];
-      series.push({
+      if (sessionStarted) series.push({
         t: Math.round((Date.now() - startedAt) / 1000),
         mb: agents.reduce((s, a) => s + Number(a.usedBytes), 0) / 1e6,
         paid: agents.reduce((s, a) => s + Number(a.chain.paidToProvider ?? a.paid), 0) / 1e6,
