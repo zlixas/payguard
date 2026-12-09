@@ -15,6 +15,13 @@ With `--wait` (`demo/up.sh offline --wait`), the chain, the node and the panel s
 agents start when you press Enter, so the panel can be watched or recorded from the first moment.
 Claude is the slow, longer-budget agent on purpose: it is the one to try **STOP** on.
 
+**Live replay.** The page linked as "Live replay" in the README is a static, recorded replay of
+[testnet run 2](TESTNET-RUN-2.md) (the run in the demo video): this panel, driven by the run's timeline instead
+of a live node. It needs no Docker or wallet, and every transaction links to the explorer. Nothing in it is
+live, and its STOP buttons are disabled. To run the real thing, use `./demo/up.sh offline` above. The
+replay is built with `pnpm --filter @payguard/demo build:replay` from
+[`packages/demo/src/panel/replay/`](../packages/demo/src/panel/replay/) (timeline: `run-2.json`).
+
 `demo/up.sh testnet` runs the same network on QDay Aevum Testnet with real transactions. It shows a
 funding plan and asks before sending anything (see [Testnet mode](#testnet-mode)).
 

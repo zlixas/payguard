@@ -10,6 +10,8 @@
   let snap = null;
   let openReceipt = null; // { id } or { id: "session" }
   const wanted = new URLSearchParams(location.search).get("receipt");
+  /** Set only by the static replay build (replay/replay.js); the live panel never defines it. */
+  const REPLAY = window.PG_REPLAY;
 
   function el(tag, props, ...kids) {
     const e = document.createElement(tag);
@@ -48,7 +50,10 @@
       const text = label + " " + short(hash);
       box.append(snap.explorer ? el("a", { href: snap.explorer + "/tx/" + hash, target: "_blank", rel: "noopener", title: hash }, text + " ↗") : el("span", { title: hash }, text));
     };
-    if (a.channelId) box.append(el("span", {}, "#" + a.channelId));
+    if (a.channelId) {
+      // The channel's ChannelOpened event is in its open transaction's logs.
+      box.append(snap.explorer && a.openTx ? el("a", { href: snap.explorer + "/tx/" + a.openTx + "?tab=logs", target: "_blank", rel: "noopener", title: "channel #" + a.channelId + ": ChannelOpened event" }, "#" + a.channelId) : el("span", {}, "#" + a.channelId));
+    }
     add("open", a.openTx);
     add("close", a.closeTx);
     return box;
@@ -83,7 +88,9 @@
     for (const m of a.alerts) card.append(el("div", {}, el("span", { class: "alert" }, m)));
     const actions = el("div", { class: "actions" });
     const live = ["active", "open", "opening"].includes(a.status) && !a.stopRequested;
-    if (live) {
+    if (live && REPLAY) {
+      actions.append(el("button", { class: "danger", "aria-disabled": "true", style: "opacity:.5;cursor:not-allowed", title: REPLAY.stopTooltip, onclick: () => REPLAY.notice(REPLAY.stopTooltip) }, "⏹ STOP"));
+    } else if (live) {
       actions.append(el("button", { class: "danger", onclick: () => stop(a.id), title: "Say goodbye now: the node closes the channel and refunds the rest" }, "⏹ STOP"));
     } else if (a.stopRequested && a.status !== "settled") {
       actions.append(el("span", { class: "note" }, "Stop requested: closing and refunding…"));
@@ -191,7 +198,7 @@
 
   function render(s) {
     snap = s;
-    $("mode").textContent = s.mode === "testnet" ? "QDay Aevum Testnet · real transactions" : s.mode === "offline" ? "offline · anvil + mock tUSD8" : "starting…";
+    $("mode").textContent = s.modeLabel ? s.modeLabel : s.mode === "testnet" ? "QDay Aevum Testnet · real transactions" : s.mode === "offline" ? "offline · anvil + mock tUSD8" : "starting…";
     $("h-receipts").textContent = s.totals.receipts.toLocaleString();
     $("h-txs").textContent = s.totals.onChainTxs.toLocaleString();
     const saving = $("h-saving");
@@ -201,7 +208,9 @@
       saving.append(el("span", { class: "badge" }, ratio.toFixed(1) + "× fewer transactions"));
       const naive = Number(s.totals.transferGas) * s.totals.receipts;
       const gas = Number(s.totals.gasUsed);
-      if (naive > 0 && gas > 0) saving.append(el("span", { class: "badge" }, Math.max(0, 100 - (gas / naive) * 100).toFixed(0) + "% less gas than one transfer per payment" + (s.totals.transferGasMeasured ? "" : " (est.)")));
+      // Shown once there is a saving: right after the opens, the channels' gas is not yet paid back.
+      const less = naive > 0 && gas > 0 ? Math.round(100 - (gas / naive) * 100) : 0;
+      if (less > 0) saving.append(el("span", { class: "badge" }, less + "% less gas than one transfer per payment" + (s.totals.transferGasMeasured ? "" : " (est.)")));
     }
     $("s-earned").textContent = t8(s.provider.earned) + " tUSD8";
     $("s-data").textContent = mb(s.agents.reduce((n, a) => n + Number(a.usedBytes), 0));
@@ -227,8 +236,10 @@
     }
   }
 
-  // ?static=1: one snapshot and no live stream (printing, screenshots).
-  if (new URLSearchParams(location.search).has("static")) {
+  if (REPLAY) {
+    REPLAY.attach(render);
+  } else if (new URLSearchParams(location.search).has("static")) {
+    // ?static=1: one snapshot and no live stream (printing, screenshots).
     fetch("/api/snapshot").then((r) => r.json()).then(render);
   } else {
     const es = new EventSource("/events");

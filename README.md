@@ -6,6 +6,8 @@
 
 🎬 **Demo video:** [youtu.be/nH89oN_nffc](https://youtu.be/nH89oN_nffc) · Aevum Builder Challenge #1 · chainId 44005 · MIT licensed
 
+▶ **Live replay:** [payguard-demo-iota.vercel.app](https://payguard-demo-iota.vercel.app) (a recorded replay of testnet run 2; every transaction links to the explorer)
+
 ---
 
 ## Problem → solution

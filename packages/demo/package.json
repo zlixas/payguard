@@ -10,7 +10,8 @@
   },
   "scripts": {
     "test": "node --test 'test/**/*.test.ts'",
-    "typecheck": "tsc -p ."
+    "typecheck": "tsc -p .",
+    "build:replay": "node src/panel/replay/build.ts"
   },
   "dependencies": {
     "@payguard/client": "workspace:*",
