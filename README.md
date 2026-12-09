@@ -137,7 +137,7 @@ contract. PayGuard does exactly that in `ChannelVault`, with no account abstract
 | Foundry fuzz | 1 (256 runs) | close conserves funds for any amount |
 | Foundry invariant | 4 | vault covers open deposits; honest users never overpay; only authorized calls succeed; legitimate calls never fail |
 | Foundry fork (real tUSD8) | 6 | real permit open/close, refund, forged receipt, permit domain, **deployed bytecode = this source** |
-| TypeScript (`node --test`) | 103 | protocol (21), client (30), daemon (44, incl. an end-to-end run on anvil), demo (8) |
+| TypeScript (`node --test`) | 104 | protocol (21), client (31), daemon (44, incl. an end-to-end run on anvil), demo (8) |
 
 **Attacks in the demo** (each attacker uses the real client and breaks exactly one rule):
 
@@ -163,7 +163,7 @@ Keys: no private key is in the repo or its history; wallets live in encrypted ke
 | **Demo** | `./demo/up.sh offline` (no wallet) and a real [testnet run](#testnet-run) with 19 explorer-linked transactions, failures included |
 | **Documentation** | This README, [DESIGN](docs/DESIGN.md), [DAEMON](docs/DAEMON.md), [DEMO](docs/DEMO.md), [DEPLOY](docs/DEPLOY.md), [TESTNET-RUN](docs/TESTNET-RUN.md); [API](#api) and [environment](#environment-variables) below |
 | **Innovation** | Streaming micro-payments for agents over a real network service: one deposit, per-MB signed receipts, one close; WireGuard peer bound to the channel |
-| **Technical quality** | 35 contract tests (unit, fuzz, invariant, fork with bytecode proof) and 103 TypeScript tests; Shanghai-safe build; the daemon writes each receipt to SQLite before acknowledging it and treats resends as idempotent |
+| **Technical quality** | 35 contract tests (unit, fuzz, invariant, fork with bytecode proof) and 104 TypeScript tests; Shanghai-safe build; the daemon writes each receipt to SQLite before acknowledging it and treats resends as idempotent |
 | **Real-world utility** | Agents (and people) buying bandwidth by the MB with an exact cap and a refund; providers paid without trusting the buyer; see [Business model](#roadmap-and-business-model) |
 | **Safety & controls** | [Platform integration](#platform-integration) (session key, cap, expiry, revoke); [Security](#security); keystores + Docker secrets, loopback-only ports |
 
@@ -242,12 +242,12 @@ Before the demo, [`SmokeTest.s.sol`](contracts/script/SmokeTest.s.sol) ran the f
 
 ## Known constraints
 
-- **Demo price:** the demo runs at 0.01 tUSD8/MB so a few minutes move visible money; the public node charged 0.001 tUSD8/MB, and each provider sets its own.
+- **Demo price:** the demo runs at 0.01 tUSD8/MB so a few minutes move visible money; the first public node charged 0.001 tUSD8/MB, and each provider sets its own.
 - **Explorer verification:** the starter kit says it is "not working yet", but ChannelVault is verified; the bytecode proof above can also be reproduced independently.
-- **ERC-8004:** the QDay ERC-8004 identity registry is closed for this challenge, so providers are pinned by address and WireGuard key in the client instead of an on-chain identity.
+- **ERC-8004:** the QDay ERC-8004 identity registry is closed for this challenge, so the client pins each node by provider address and WireGuard key (a pin file from the node's operator) instead of an on-chain identity.
 - **One node per channel, one provider per run:** there is no node directory or reputation yet.
 - **macOS reference client:** the client is tested on macOS; Linux agents run it in the Docker demo. `--full-tunnel` needs sudo and wireguard-tools.
-- **Public node paused:** the VDS node from the first deployment is offline while the Docker demo is the reference; [docs/DEPLOY.md](docs/DEPLOY.md) has the one-shot Debian 12 installer.
+- **No public node:** the first deployment (a VDS, early December 2026) has been shut down and is no longer reachable; the demo runs locally with Docker Compose. [docs/DEPLOY.md](docs/DEPLOY.md) has the one-shot Debian 12 installer for your own node.
 - **Credit risk:** a node serves up to 1 MB ahead of payment (0.01 tUSD8 at the demo price), plus about 2 s at the per-peer rate limit.
 
 ## Roadmap and business model
@@ -288,9 +288,13 @@ Run a node on a Debian 12 server with the one-shot installer ([docs/DEPLOY.md](d
 ```bash
 pnpm install
 pnpm payguard setup                                   # once: the sha256-pinned wireproxy into ~/.payguard/bin
-pnpm payguard connect --node https://<your-node> --budget 0.2      # SOCKS5 127.0.0.1:1080, HTTP 127.0.0.1:1081
-pnpm payguard run --node https://<your-node> --budget 0.01 -- <command>   # one program through the node, then close
+pnpm payguard connect --node https://<your-node> --pin-file node-pin.json --budget 0.2   # SOCKS5 127.0.0.1:1080, HTTP 127.0.0.1:1081
+pnpm payguard run --node https://<your-node> --pin-file node-pin.json --budget 0.01 -- <command>   # one program, then close
 ```
+
+The client only talks to a pinned node. The pin file comes from the node's operator, not from the
+node: `{ "url", "provider", "wgPublicKey", "endpoint" }` (or set `PAYGUARD_PIN_FILE`). A node whose
+`/v1/info` or WireGuard key differs from its pin is refused before any money moves.
 
 The client is an app-level proxy by default: no routes, DNS or sudo, both ports behind a per-session
 login. `--full-tunnel` routes the whole Mac with wg-quick instead.

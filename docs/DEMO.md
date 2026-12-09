@@ -19,7 +19,7 @@ Claude is the slow, longer-budget agent on purpose: it is the one to try **STOP*
 funding plan and asks before sending anything (see [Testnet mode](#testnet-mode)).
 
 > **Demo price:** 0.01 tUSD8 per MB, so that a budget of a few cents runs out in a minute or two and
-> you can watch it happen. The real price is set by each provider; the public node charges 0.001 tUSD8/MB.
+> you can watch it happen. The real price is set by each provider; the first public node (now shut down) charged 0.001 tUSD8/MB.
 
 ## What you see
 
@@ -49,7 +49,7 @@ compose network 198.18.0.0/24
 
 - **The node is the production daemon** with demo settings: 0.01 tUSD8/MB, 10 Mbit/s per peer, 1 MB credit, a 1 s meter.
 - **Agents run without privileges:** all capabilities dropped, read-only root filesystem, `no-new-privileges`. They need none, because wireproxy runs WireGuard in userspace.
-- **Pinning:** the node writes its WireGuard key and address to the shared volume, and agents pin it from there. The node API is plain HTTP on the closed compose network; the public node uses TLS.
+- **Pinning:** the node writes its WireGuard key and address to the shared volume, and agents pin it from there. The node API is plain HTTP on the closed compose network; a node installed with `deploy/install.sh` serves it over TLS.
 - **Network range:** 198.18.0.0/24 (RFC 2544 benchmarking space) is not one of the private ranges the node's firewall drops for tunnel traffic. The offline corpus is therefore reached through the tunnel just like a public site, and the exit check sees the node's address.
 - **Pinned dependencies:** every image is pinned by digest. wireproxy is checked against a pinned sha256, and wireguard-go is built from a pinned commit.
 - **Fresh runs:** `up.sh` starts each run from empty volumes. In offline mode, all keys come from anvil's public development mnemonic.
@@ -57,7 +57,7 @@ compose network 198.18.0.0/24
 ## Testnet mode
 
 Testnet mode runs the same demo with real transactions on QDay Aevum Testnet. The provider is a separate
-`demo-node` wallet, so the demo never touches the public node's wallet or nonces. Each agent gets its
+`demo-node` wallet with its own nonces, never the `provider` wallet that receives the earnings. Each agent gets its
 own throwaway wallet; every container sees only its own keystore (mounted read-only) and its own
 password (a Docker secret). Every step that sends a transaction prints its plan first and asks for "yes".
 

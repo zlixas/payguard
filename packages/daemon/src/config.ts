@@ -46,7 +46,7 @@ export const configSchema = z.strictObject({
 
   maxPeers: z.int().positive(),
   wgInterface: z.string().regex(/^[A-Za-z0-9_.-]{1,15}$/),
-  /** What clients put in their WireGuard config, e.g. "188.240.81.16:51820". */
+  /** What clients put in their WireGuard config, e.g. "203.0.113.10:51820". */
   wgEndpoint: z.string().min(1),
 
   /** Behind Caddy, on loopback. */

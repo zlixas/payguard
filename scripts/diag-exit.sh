@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Split-tunnel exit test for a PayGuard node. Run it on the Mac:
 #
-#   scripts/diag-exit.sh [--full] [root@188.240.81.16]
+#   SERVER_KEY=<node WireGuard public key> scripts/diag-exit.sh [--full] root@YOUR_SERVER_IP
+#
+# SERVER_KEY is the node's pinned WireGuard key (the wgPublicKey in its pin file). The script
+# refuses to run if the key on the server differs from it.
 #
 # Default (split): only 10.8.0.1 and 1.1.1.1 go through the test tunnel, so other VPNs and DNS
 # cannot interfere; this tests the server. --full uses the same tunnel as `payguard connect`
@@ -15,15 +18,23 @@
 set -euo pipefail
 
 FULL=0
-SERVER=root@188.240.81.16
+SERVER=
 for arg in "$@"; do
   case "$arg" in
     --full) FULL=1 ;;
     *) SERVER="$arg" ;;
   esac
 done
+if [[ -z "$SERVER" ]]; then
+  echo "usage: SERVER_KEY=<node WireGuard public key> $0 [--full] root@YOUR_SERVER_IP" >&2
+  exit 2
+fi
 HOST="${SERVER#*@}"
-SERVER_KEY="b7uGf7n6BXnDl1A8we6/Q7xPjl7hpnr82owCVTD+aCk=" # pinned, see README: Public node
+SERVER_KEY="${SERVER_KEY:-}" # the node's pinned WireGuard key; there is no built-in default
+if [[ ! "$SERVER_KEY" =~ ^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$ ]]; then
+  echo "SERVER_KEY must be the node's WireGuard public key (44 characters of base64)" >&2
+  exit 2
+fi
 PORT=51820
 TEST_IP=10.8.0.250
 DIR="$HOME/.payguard/diag"

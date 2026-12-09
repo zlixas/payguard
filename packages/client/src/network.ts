@@ -1,5 +1,6 @@
-// Which chain, vault and node the client talks to. By default: QDay Aevum Testnet and the pinned
-// public node. The Docker demo passes files instead (an anvil chain, a node inside the compose network).
+// Which chain, vault and node the client talks to. By default: QDay Aevum Testnet. The node is always
+// pinned: by a pin file from its operator, or by the built-in list of public nodes (empty for now).
+// The Docker demo passes files for both (an anvil chain, a node inside the compose network).
 import { readFileSync } from "node:fs";
 import { type Address, type Chain, defineChain, getAddress } from "viem";
 import { type Deployment, aevumTestnet, aevumTestnetDeployment, isWgKey } from "@payguard/protocol";
@@ -46,8 +47,9 @@ export function loadNetwork(file: string | undefined): Network {
 }
 
 /**
- * The pin for `url`: from `file` when given (the demo node writes its own at start-up, inside a
- * closed compose network), otherwise from the built-in list of public nodes.
+ * The pin for `url`: from `file` when given, otherwise from the built-in list of public nodes.
+ * The file is JSON { url, provider, wgPublicKey, endpoint } from the node's operator (the demo node
+ * writes its own at start-up, inside a closed compose network).
  */
 export function loadPin(url: string, file: string | undefined): PinnedNode | undefined {
   if (!file) return findPinnedNode(url);

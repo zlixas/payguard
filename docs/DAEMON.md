@@ -11,15 +11,22 @@ It is written in TypeScript with viem.
 
 The contract-level rules it must follow are in [DESIGN.md § Provider daemon rules](DESIGN.md#provider-daemon-rules).
 
-## Deployment target
+## First deployment (historical)
+
+> This was the first deployment (early December 2026), on the VDS `188.240.81.16`
+> (`188-240-81-16.sslip.io`). That server has been shut down; the node is no longer reachable.
+> The demo now runs locally with Docker Compose (see [DEMO.md](DEMO.md)).
+
+The first public node ran on this setup, which is what [`deploy/install.sh`](../deploy/install.sh) still
+produces on any Debian 12 server:
 
 | | |
 |---|---|
-| Server | VDS `188.240.81.16`, Debian 12, kernel 6.1 (VMware guest, so the WireGuard kernel module is available), 4 CPU / 5.8 GB RAM |
-| Public name | `188-240-81-16.sslip.io`. sslip.io resolves the name to the embedded IP, so no domain purchase is needed. |
-| TLS | Let's Encrypt via Caddy, using the **TLS-ALPN-01** challenge on 443. Port 80 stays closed. |
+| Server | a VDS with Debian 12, kernel 6.1 (VMware guest, so the WireGuard kernel module was available), 4 CPU / 5.8 GB RAM |
+| Public name | the server's `<ip-with-dashes>.sslip.io` name. sslip.io resolves the name to the embedded IP, so no domain purchase was needed. |
+| TLS | Let's Encrypt via Caddy, using the **TLS-ALPN-01** challenge on 443. Port 80 stayed closed. |
 | Open ports | `22/tcp` (SSH, key only), `443/tcp` (handshake API), `51820/udp` (WireGuard) |
-| Process | systemd unit `payguard-daemon`. It runs as the unprivileged user `payguard` with only `CAP_NET_ADMIN`, which `wg set` needs. |
+| Process | systemd unit `payguard-daemon`, running as the unprivileged user `payguard` with only `CAP_NET_ADMIN`, which `wg set` needs. |
 
 Static setup is done once by [`deploy/install.sh`](../deploy/install.sh) ([DEPLOY.md](DEPLOY.md)):
 - `wg-quick@wg0` with server address `10.8.0.1/16`, `ListenPort 51820`, MTU 1420,
@@ -32,7 +39,7 @@ At runtime the daemon only adds and removes WireGuard peers.
 ## Architecture
 
 ```
- Client (user's device)                    VDS
+ Client (user's device)                    Node server
  ┌──────────────────────┐   HTTPS :443   ┌─ Caddy ─▶ http.ts public (127.0.0.1:7000) ──────────┐
  │ session key (signer) │ ── session ───▶│                   │                                  │
  │ WG private key       │                │                   ▼                                  │
@@ -60,7 +67,7 @@ At startup the daemon computes one receipt digest locally and compares it with `
 ## 1. Session handshake
 
 ```
-POST https://188-240-81-16.sslip.io/v1/session
+POST https://<node>/v1/session
 { channelId, wgPublicKey, issuedAt, signature, latestReceipt? }
 ```
 
@@ -86,7 +93,7 @@ The daemon runs these checks in order. The cheap checks come first, so junk requ
 8. If the channel was cut off for non-payment, `latestReceipt` must clear the debt before the peer is re-added.
 
 On success the daemon allocates a `/32` from `10.8.0.0/16` and runs `wg set wg0 peer <pub> allowed-ips 10.8.x.y/32`. It returns:
-- the server's WG public key and the endpoint `188.240.81.16:51820`,
+- the server's WG public key and its endpoint (`wgEndpoint` in the config, e.g. `203.0.113.10:51820`),
 - the client's tunnel IP,
 - the **price locked for this session**,
 - the credit,

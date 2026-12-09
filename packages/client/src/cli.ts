@@ -2,10 +2,10 @@
 // payguard: the PayGuard reference client (macOS).
 //
 //   payguard setup                       install the pinned wireproxy (once)
-//   payguard connect --node https://188-240-81-16.sslip.io --budget 0.2
+//   payguard connect --node https://your-node.example --pin-file node-pin.json --budget 0.2
 //                                        app-level proxy on 127.0.0.1:1080 (SOCKS5) and :1081 (HTTP)
 //   payguard connect ... --full-tunnel   the whole machine through wg-quick (needs sudo)
-//   payguard run --node <url> --budget 0.01 -- <command> [args...]
+//   payguard run --node <url> --pin-file <file> --budget 0.01 -- <command> [args...]
 //                                        one budgeted process through the proxy; SIGTERM when the budget is used
 //   payguard status <channelId>
 //   payguard refund <channelId>          after expiry, if the node never closed
@@ -117,7 +117,12 @@ type Connection = {
  */
 async function establish(opts: ConnectOptions): Promise<Connection | undefined> {
   const pin = loadPin(opts.node, opts.pinFile);
-  if (!pin) throw new UserError(`${opts.node} is not a pinned node (see README: Public node)`);
+  if (!pin) {
+    throw new UserError(
+      `${opts.node} is not pinned. Get the node's pin (url, provider, wgPublicKey, endpoint) from its operator ` +
+        "and pass it with --pin-file <file> or PAYGUARD_PIN_FILE.",
+    );
+  }
   if (opts.fullTunnel && !which("wg-quick")) throw new UserError("wg-quick not found. Install it with: brew install wireguard-tools");
   if (!opts.fullTunnel) await assertWireproxy().catch((e: Error) => Promise.reject(new UserError(e.message)));
   const budget = parseUnits(opts.budget, 6);
@@ -283,7 +288,7 @@ async function connect(opts: ConnectOptions) {
  */
 async function run(opts: ConnectOptions, argv: string[]) {
   if (opts.fullTunnel) throw new UserError("payguard run uses the app-level proxy; drop --full-tunnel");
-  if (argv.length === 0) throw new UserError("usage: payguard run --node <url> --budget 0.01 -- <command> [args...]");
+  if (argv.length === 0) throw new UserError("usage: payguard run --node <url> --pin-file <file> --budget 0.01 -- <command> [args...]");
   const c = await establish(opts);
   if (!c) return;
   const tunnel = c.tunnel as ProxyTunnel;
@@ -414,7 +419,7 @@ async function main() {
     keystore: values.keystore,
     passwordFile: values["password-file"],
     yes: values.yes,
-    pinFile: values["pin-file"],
+    pinFile: values["pin-file"] ?? process.env.PAYGUARD_PIN_FILE,
     reporter: (activeReporter = new Reporter(values["report-url"], values["report-id"])),
   });
   if (command === "run" && values.node) {
@@ -433,7 +438,7 @@ async function main() {
     say("tunnel down");
   } else {
     say("usage: payguard setup");
-    say("       payguard connect --node <url> [--budget 0.2] [--hours 1] [--account user] [--max-price 0.001]");
+    say("       payguard connect --node <url> --pin-file <file> [--budget 0.2] [--hours 1] [--account user] [--max-price 0.001]");
     say("                        [--socks-port 1080] [--http-port 1081] [--full-tunnel]");
     say("       payguard run --node <url> --budget 0.01 [connect options] -- <command> [args...]");
     say("       payguard status <channelId> | payguard refund <channelId> | payguard down");

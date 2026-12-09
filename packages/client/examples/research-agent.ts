@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // A small research agent that pays for its own bandwidth through PayGuard.
 //
-//   pnpm payguard run --node https://188-240-81-16.sslip.io --budget 0.01 -- \
+//   pnpm payguard run --node https://your-node.example --pin-file node-pin.json --budget 0.01 -- \
 //     node packages/client/examples/research-agent.ts
 //
 // It reads a fixed list of topics through the standard HTTPS_PROXY that `payguard run` sets for it,

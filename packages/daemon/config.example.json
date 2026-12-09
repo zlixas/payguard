@@ -27,7 +27,7 @@
 
   "maxPeers": 200,
   "wgInterface": "wg0",
-  "wgEndpoint": "188.240.81.16:51820",
+  "wgEndpoint": "203.0.113.10:51820",
 
   "publicListen": { "host": "127.0.0.1", "port": 7000 },
   "receiptListen": { "host": "10.8.0.1", "port": 7001 },

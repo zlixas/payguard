@@ -9,7 +9,8 @@ What the installer does:
 - enables IPv4 forwarding and turns off LLMNR and mDNS;
 - creates the `wg0` interface;
 - installs the firewall (template: [`deploy/nftables.conf.in`](../deploy/nftables.conf.in));
-- sets up Caddy with Let's Encrypt over TLS-ALPN-01, on `<ip-with-dashes>.sslip.io`;
+- sets up Caddy with Let's Encrypt over TLS-ALPN-01, on `<ip-with-dashes>.sslip.io` (sslip.io resolves
+  `1-2-3-4.sslip.io` to `1.2.3.4`, so no domain is needed);
 - installs the `payguard-daemon` systemd service, which runs unprivileged with only `CAP_NET_ADMIN`.
 
 The firewall:
@@ -29,7 +30,7 @@ The firewall:
 
 ```bash
 cd ~/payguard
-SERVER=root@188.240.81.16
+SERVER=root@YOUR_SERVER_IP
 
 # 1. The app: committed files only (git archive never includes .env or keys).
 git archive --format=tar HEAD | ssh $SERVER '
@@ -43,8 +44,8 @@ scp ~/.foundry/keystores/node $SERVER:/etc/payguard/node.keystore.json
 
 # 3. Install. -t gives the password prompt and the firewall confirmation a terminal.
 ssh -t $SERVER 'bash /opt/payguard/app/deploy/install.sh \
-  --node-address 0x7343B9755cCa156AE47081ef701122cd07acaC7B \
-  --sweep-to 0x1CDf3FEF634C1c1607d8B7Fd7C373DA8Ef1EC236'
+  --node-address YOUR_NODE_ADDRESS \
+  --sweep-to YOUR_PROVIDER_ADDRESS'
 ```
 
 After the firewall is applied, the installer waits for you to open a **second** SSH session. It removes the firewall again after 3 minutes unless you type `yes`. Keep the first session open until then.
@@ -67,7 +68,7 @@ After the firewall is applied, the installer waits for you to open a **second** 
 journalctl -u payguard-daemon -f          # JSON log lines
 systemctl restart payguard-daemon          # peers stay in wg0; the daemon picks them up again
 wg show wg0                                # peers and transfer counters
-curl -s https://188-240-81-16.sslip.io/v1/info
+curl -s https://YOUR_SERVER_IP_WITH_DASHES.sslip.io/v1/info   # sslip.io: 1-2-3-4.sslip.io resolves to 1.2.3.4
 ```
 
 To close a channel by hand (for example, if the daemon is down close to an expiry), use the backup receipt:
@@ -82,10 +83,10 @@ cast send 0x5fCdAB157513586c3F9eD50d47dE53D5F7096cc6 "close(uint256,uint256,byte
 ## Troubleshooting: the tunnel is up but nothing gets out
 
 `payguard connect` checks the exit right after the first receipt. If it prints `exit IPv4 unreachable`,
-run this on the Mac:
+run this on the Mac, with the node's WireGuard public key from its pin file:
 
 ```bash
-scripts/diag-exit.sh root@188.240.81.16
+SERVER_KEY=<node WireGuard public key> scripts/diag-exit.sh root@YOUR_SERVER_IP
 ```
 
 The script needs no channel and moves no money:
@@ -99,7 +100,7 @@ The daemon leaves peers it does not know alone until its next restart.
 If the split test passes, run the same check with the client's exact tunnel shape:
 
 ```bash
-scripts/diag-exit.sh --full root@188.240.81.16
+SERVER_KEY=<node WireGuard public key> scripts/diag-exit.sh --full root@YOUR_SERVER_IP
 ```
 
 `--full` routes everything (IPv6 included) into the tunnel and sets DNS to 1.1.1.1, like
