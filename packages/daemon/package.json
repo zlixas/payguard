@@ -15,7 +15,7 @@
   },
   "dependencies": {
     "@payguard/protocol": "workspace:*",
-    "viem": "2.57.16",
+    "viem": "2.58.10",
     "zod": "4.6.7"
   }
 }
